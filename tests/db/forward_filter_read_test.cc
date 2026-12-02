@@ -30,7 +30,6 @@
 #include <zvec/db/config.h>
 #include "db/common/file_helper.h"
 #include "db/sqlengine/planner/doc_filter.h"
-#include "db/sqlengine/planner/forward_column_bindings.h"
 #include "index/utils/utils.h"
 
 namespace zvec::test {
@@ -105,7 +104,6 @@ class ForwardFilterReadTest : public testing::TestWithParam<bool> {
   }
 
   void TearDown() override {
-    forward_bindings_->clear();
     segment_.reset();
     versions_.reset();
     deletes_.reset();
@@ -149,7 +147,6 @@ class ForwardFilterReadTest : public testing::TestWithParam<bool> {
       segment_->remove_writing_forward_block();
     }
     auto meta = *segment_->meta();
-    forward_bindings_->clear();
     segment_.reset();
     auto options = options_;
     options.read_only_ = true;
@@ -174,6 +171,11 @@ class ForwardFilterReadTest : public testing::TestWithParam<bool> {
     return index < 0 ? nullptr : table->column(index);
   }
 
+  static std::unique_ptr<stile::Predicate> take_predicate(
+      sqlengine::DocFilter &filter) {
+    return std::move(filter.stile_predicate_);
+  }
+
   static void replace_expression(sqlengine::DocFilter &filter,
                                  cp::Expression expression) {
     filter.forward_filter_expr_ =
@@ -188,7 +190,6 @@ class ForwardFilterReadTest : public testing::TestWithParam<bool> {
       const std::vector<std::string> &columns, cp::Expression expression) {
     static const FieldSchema kLocalRowId(LOCAL_ROW_ID, DataType::UINT64);
     auto info = std::make_shared<sqlengine::QueryInfo>();
-    info->set_forward_bindings(forward_bindings_);
     for (const auto &column : columns) {
       const auto *field =
           column == LOCAL_ROW_ID ? &kLocalRowId : schema_->get_field(column);
@@ -254,13 +255,13 @@ class ForwardFilterReadTest : public testing::TestWithParam<bool> {
     return {};
   }
 
+  void expect_independent_chunk_boundaries(bool skewed);
+
   const std::string path_{"./forward_filter_read_test_collection"};
   CollectionSchema::Ptr schema_;
   IDMap::Ptr id_map_;
   DeleteStore::Ptr deletes_;
   VersionManager::Ptr versions_;
-  std::shared_ptr<sqlengine::ForwardColumnBindings> forward_bindings_{
-      std::make_shared<sqlengine::ForwardColumnBindings>()};
   SegmentOptions options_{};
   Segment::Ptr segment_;
 };
@@ -1229,78 +1230,11 @@ TEST_P(ForwardFilterReadTest, LongLikeSubstringFallsBackAndRecovers) {
     EXPECT_EQ(candidate->is_filtered(row), row >= 2) << row;
 }
 
-TEST(ForwardColumnBindingsTest, RebindingAndClearingReleaseOldSnapshots) {
-  sqlengine::ForwardColumnBindings bindings;
-  const auto field = arrow::field("value", arrow::int32());
-  auto first = arrow::MakeArrayFromScalar(arrow::Int32Scalar(1), 3);
-  ASSERT_TRUE(first.ok());
-  auto second = arrow::MakeArrayFromScalar(arrow::Int32Scalar(2), 3);
-  ASSERT_TRUE(second.ok());
-  const auto first_data = std::make_shared<arrow::ChunkedArray>(*first);
-  auto second_data = std::make_shared<arrow::ChunkedArray>(*second);
-  std::weak_ptr<arrow::ChunkedArray> snapshot = second_data;
-  std::weak_ptr<const stile::ColumnIndex> old_index;
-  {
-    auto bound = bindings.bind(1, field, first_data, 3);
-    ASSERT_TRUE(bound.ok());
-    old_index = *bound;
-    auto other_segment = bindings.bind(2, field, first_data, 3);
-    ASSERT_TRUE(other_segment.ok());
-    EXPECT_NE(*other_segment, *bound);
-  }
-  EXPECT_FALSE(old_index.expired());
-  std::weak_ptr<const stile::ColumnIndex> new_index;
-  {
-    // The name, field, segment and length match, but the buffers changed.
-    auto bound = bindings.bind(1, field, second_data, 3);
-    ASSERT_TRUE(bound.ok());
-    EXPECT_TRUE(old_index.expired());
-    EXPECT_EQ((*bound)->data(), second_data);
-    new_index = *bound;
-  }
-  second_data.reset();
-  EXPECT_FALSE(snapshot.expired());
-  EXPECT_FALSE(new_index.expired());
-  bindings.clear();
-  EXPECT_TRUE(new_index.expired());
-  EXPECT_TRUE(snapshot.expired());
-}
-
-TEST_P(IpcForwardFilterReadTest, ChoosesEvaluatorWithoutSharedBindings) {
-  ASSERT_NO_FATAL_FAILURE(create(24));
-  ASSERT_NO_FATAL_FAILURE(reopen_persisted());
-  auto info = std::make_shared<sqlengine::QueryInfo>();
-  info->add_forward_filter_schema_ptr("i32", schema_->get_field("i32"));
-  const auto value = cp::field_ref("i32");
-  const auto zero = cp::literal(int32_t{0});
-  sqlengine::DocFilter candidate(
-      segment_, info, nullptr,
-      std::make_unique<cp::Expression>(cp::call("less", {value, zero})));
-  ASSERT_TRUE(candidate.compute_filter().ok());
-  ASSERT_TRUE(uses_stile(candidate));
-  EXPECT_FALSE(candidate.is_filtered(1));
-  EXPECT_TRUE(candidate.is_filtered(2));
-
-  // Addition requires the Arrow evaluator, including when binding locally.
-  replace_expression(candidate,
-                     cp::call("less", {cp::call("add", {value, zero}), zero}));
-  ASSERT_TRUE(candidate.compute_filter().ok());
-  EXPECT_FALSE(uses_stile(candidate));
-  EXPECT_FALSE(candidate.is_filtered(1));
-  EXPECT_TRUE(candidate.is_filtered(2));
-  EXPECT_TRUE(candidate.is_filtered(0));  // NULL
-}
-
-TEST_P(IpcForwardFilterReadTest, ConcurrentPredicatesShareStileColumns) {
+TEST_P(IpcForwardFilterReadTest, ConcurrentPredicatesBorrowForwardColumns) {
   ASSERT_NO_FATAL_FAILURE(create(24));
   ASSERT_NO_FATAL_FAILURE(reopen_persisted());
   auto view = capture({"i32"});
   ASSERT_NE(view, nullptr);
-  // A failed first attempt must leave this column available for the next query.
-  auto failed = forward_bindings_->bind(
-      segment_->id(), view->column(0)->field(), nullptr, view->num_rows());
-  ASSERT_TRUE(failed.status().IsTypeError());
-
   constexpr size_t kReaders = 8;
   const std::vector<std::string> columns{"i32", LOCAL_ROW_ID};
   std::vector<std::unique_ptr<sqlengine::DocFilter>> candidates;
@@ -1328,23 +1262,23 @@ TEST_P(IpcForwardFilterReadTest, ConcurrentPredicatesShareStileColumns) {
     const auto status = pending[i].get();
     ASSERT_TRUE(status.ok()) << status.message();
     ASSERT_TRUE(uses_stile(*candidates[i]));
-    for (const auto &name : columns) {
-      const auto first = stile_column(*candidates.front(), name);
-      ASSERT_NE(first, nullptr);
-      EXPECT_EQ(stile_column(*candidates[i], name), first);
-    }
+    const auto column = stile_column(*candidates[i], "i32");
+    ASSERT_NE(column, nullptr);
+    EXPECT_EQ(&column->chunk_ends(), &view->column(0)->chunk_ends());
+    EXPECT_EQ(&column->arrays(), &view->column(0)->arrays());
+    EXPECT_EQ(column->data(), view->column(0)->data());
     EXPECT_FALSE(candidates[i]->is_filtered(i + 1));
     EXPECT_TRUE(candidates[i]->is_filtered(i + 2));
   }
-  // A later projection reuses the index even after all predicates are gone.
-  std::weak_ptr<const stile::ColumnIndex> first =
+  std::weak_ptr<const stile::ColumnIndex> wrapper =
       stile_column(*candidates.front(), "i32");
   candidates.clear();
+  EXPECT_TRUE(wrapper.expired());
   auto later = filter({"i32"}, cp::is_valid(cp::field_ref("i32")));
   ASSERT_TRUE(later->compute_filter().ok());
   ASSERT_TRUE(uses_stile(*later));
-  ASSERT_FALSE(first.expired());
-  EXPECT_EQ(stile_column(*later, "i32"), first.lock());
+  EXPECT_EQ(&stile_column(*later, "i32")->chunk_ends(),
+            &view->column(0)->chunk_ends());
 }
 
 TEST_P(IpcForwardFilterReadTest, CompiledPredicateSurvivesRetirementAndDdl) {
@@ -1358,6 +1292,12 @@ TEST_P(IpcForwardFilterReadTest, CompiledPredicateSurvivesRetirementAndDdl) {
   std::weak_ptr<const stile::ColumnIndex> old_index =
       stile_column(*candidate, "i32");
   ASSERT_FALSE(old_index.expired());
+  std::weak_ptr<const ForwardColumn> original_column;
+  {
+    auto view = capture({"i32"});
+    ASSERT_NE(view, nullptr);
+    original_column = view->column(0);
+  }
   ASSERT_TRUE(segment_
                   ->alter_column("i32",
                                  std::make_shared<FieldSchema>(
@@ -1376,25 +1316,29 @@ TEST_P(IpcForwardFilterReadTest, CompiledPredicateSurvivesRetirementAndDdl) {
   EXPECT_EQ(old_index.lock()->type()->id(), arrow::Type::INT32);
   EXPECT_FALSE(replacement->is_filtered(1));
   EXPECT_TRUE(replacement->is_filtered(2));
-  forward_bindings_->clear();
+  auto predicate = take_predicate(*candidate);
+  candidate.reset();
+  replacement.reset();
   ASSERT_TRUE(segment_->destroy().ok());
-  // Concurrent readers reuse the prepared predicate and its original INT32
-  // buffers after the segment is destroyed.
+  segment_.reset();
+  ASSERT_FALSE(original_column.expired());
+  // Only the detached predicate retains the original INT32 snapshot.
   std::vector<std::future<bool>> readers;
   for (int reader = 0; reader < 4; ++reader) {
     readers.push_back(std::async(std::launch::async, [&] {
       for (int repeat = 0; repeat < 20; ++repeat) {
         for (uint64_t row = 0; row < 97; ++row) {
           const bool matches = row % 2 != 0 && row % 11 != 0;
-          if (candidate->is_filtered(row) == matches) return false;
+          if (predicate->matches(row) != matches) return false;
         }
       }
-      return candidate->is_filtered(97) && candidate->is_filtered(UINT64_MAX);
+      return !predicate->matches(97) && !predicate->matches(-1);
     }));
   }
   for (auto &reader : readers) EXPECT_TRUE(reader.get());
-  candidate.reset();
+  predicate.reset();
   EXPECT_TRUE(old_index.expired());
+  EXPECT_TRUE(original_column.expired());
 }
 
 TEST_P(IpcForwardFilterReadTest, OversizedSetUsesArrow) {
@@ -1417,7 +1361,7 @@ TEST_P(IpcForwardFilterReadTest, OversizedSetUsesArrow) {
   EXPECT_TRUE(candidate->is_filtered(0));
 }
 
-TEST_P(ForwardFilterReadTest, IndependentColumnChunkBoundaries) {
+void ForwardFilterReadTest::expect_independent_chunk_boundaries(bool skewed) {
   ASSERT_NO_FATAL_FAILURE(create());
   ASSERT_TRUE(segment_->dump().ok());
   segment_->remove_writing_forward_block();
@@ -1439,7 +1383,9 @@ TEST_P(ForwardFilterReadTest, IndependentColumnChunkBoundaries) {
     auto writer = arrow::ipc::MakeFileWriter(output, arrow_schema).ValueOrDie();
     int row = 0;
     while (row < 2053) {
-      int size = std::min(row % 2 ? 101 : 7, 2053 - row);
+      const int chunk_size =
+          skewed ? (row < 48 ? 1 : 128) : (row % 2 ? 101 : 7);
+      const int size = std::min(chunk_size, 2053 - row);
       auto batch = arrow::RecordBatch::Make(arrow_schema, size,
                                             {array->Slice(row, size)});
       ASSERT_TRUE(writer->WriteRecordBatch(*batch).ok());
@@ -1471,8 +1417,9 @@ TEST_P(ForwardFilterReadTest, IndependentColumnChunkBoundaries) {
     EXPECT_EQ(view->num_rows(), 2053);
     EXPECT_NE(view->column(0)->data()->num_chunks(),
               view->column(1)->data()->num_chunks());
-    // Irregular added-column batches need a search; no stride shortcut.
     EXPECT_EQ(view->column(0)->stride(), 0);
+    EXPECT_EQ(view->column(0)->chunk_buckets().empty(), !skewed);
+    EXPECT_NE(&view->column(0)->chunk_ends(), &view->column(1)->chunk_ends());
   }
   constexpr int kMinOther = 10;
   constexpr int kRowLimit = 2048;
@@ -1486,12 +1433,26 @@ TEST_P(ForwardFilterReadTest, IndependentColumnChunkBoundaries) {
       cp::call("and_kleene", {cp::call("and_kleene", {other, i32}), row_id}));
   auto status = candidate->compute_filter();
   ASSERT_TRUE(status.ok()) << status.message();
-  EXPECT_EQ(uses_stile(*candidate), GetParam());
+  ASSERT_EQ(uses_stile(*candidate), GetParam());
+  const auto bound = view ? stile_column(*candidate, "other") : nullptr;
+  if (view) {
+    ASSERT_NE(bound, nullptr);
+    EXPECT_EQ(&bound->chunk_ends(), &view->column(0)->chunk_ends());
+  }
   for (int row = 0; row < 2053; ++row) {
     auto a = segment_->fetch(columns, row);
     ASSERT_NE(a, nullptr);
     ASSERT_EQ(a->values.size(), columns.size());
     if (view) {
+      int64_t local;
+      const size_t chunk = bound->locate(row, &local);
+      ASSERT_LT(chunk, bound->arrays().size());
+      const auto &part =
+          static_cast<const arrow::Int32Array &>(*bound->arrays()[chunk]);
+      ASSERT_GE(local, 0);
+      ASSERT_LT(local, part.length());
+      EXPECT_EQ(part.IsValid(local), row % 13 != 0);
+      if (row % 13) EXPECT_EQ(part.Value(local), row);
       auto projected = view->read_row(row);
       ASSERT_NE(projected, nullptr) << row;
       ASSERT_EQ(projected->values.size(), a->values.size());
@@ -1509,6 +1470,14 @@ TEST_P(ForwardFilterReadTest, IndependentColumnChunkBoundaries) {
                          row % 11 != 0 && row % 13 != 0;
     EXPECT_EQ(candidate->is_filtered(row), !matches) << row;
   }
+}
+
+TEST_P(ForwardFilterReadTest, IndependentColumnChunkBoundaries) {
+  expect_independent_chunk_boundaries(false);
+}
+
+TEST_P(IpcForwardFilterReadTest, BorrowedPredicateLocatesSkewedChunks) {
+  expect_independent_chunk_boundaries(true);
 }
 
 TEST_P(IpcForwardFilterReadTest, ViewOwnsBuffersAfterSegmentClose) {
@@ -1631,6 +1600,71 @@ TEST_P(IpcForwardFilterReadTest, ViewLocatesIndependentEmptyAndSlicedChunks) {
   EXPECT_EQ(empty->num_rows(), 0);
   EXPECT_EQ(empty->read_row(0), nullptr);
   EXPECT_FALSE(empty->locate(0, 0).has_value());
+}
+
+TEST_P(IpcForwardFilterReadTest, ValidatesTypedReadsThroughNestedBuffers) {
+  // Shifting by one byte preserves the length needed for a valid Arrow
+  // Int32Array but its values cannot be read through an int32_t pointer.
+  std::shared_ptr<arrow::Buffer> bytes = arrow::AllocateBuffer(9).ValueOrDie();
+  std::memset(bytes->mutable_data(), 0, bytes->size());
+  auto values =
+      std::make_shared<arrow::Int32Array>(2, arrow::SliceBuffer(bytes, 1, 8));
+  arrow::Int32Builder builder;
+  ASSERT_TRUE(builder.AppendValues({0, 1, 2}).ok());
+  auto offsets = builder.Finish().ValueOrDie();
+  auto lists = arrow::ListArray::FromArrays(*offsets, *values).ValueOrDie();
+  auto view = make_owned_view(
+      arrow::Table::Make(arrow::schema({arrow::field("v", values->type()),
+                                        arrow::field("l", lists->type())}),
+                         arrow::ArrayVector{values, lists}));
+  ASSERT_NE(view, nullptr);
+  EXPECT_TRUE(view->column(0)->buffer_read_status().IsInvalid());
+  EXPECT_TRUE(view->column(1)->buffer_read_status().IsInvalid());
+}
+
+TEST_P(IpcForwardFilterReadTest, SharesBoundariesAndBucketsByLayout) {
+  arrow::Int32Builder builder;
+  for (int i = 0; i <= 128; ++i) ASSERT_TRUE(builder.Append(i).ok());
+  auto values = builder.Finish().ValueOrDie();
+  std::vector<int> near_uniform;
+  for (int i = 0; i < 8; ++i) {
+    near_uniform.push_back(7);
+    near_uniform.push_back(9);
+  }
+  std::vector<int> skew(15, 1);
+  skew.push_back(113);
+  auto chunks = [&](const std::vector<int> &sizes, int start) {
+    arrow::ArrayVector parts;
+    if (start != 0) parts.push_back(values->Slice(start, 0));
+    for (int size : sizes) {
+      parts.push_back(values->Slice(start, size));
+      start += size;
+    }
+    return std::make_shared<arrow::ChunkedArray>(std::move(parts));
+  };
+  auto schema = arrow::schema(
+      {arrow::field("a", arrow::int32()), arrow::field("b", arrow::int32()),
+       arrow::field("c", arrow::int32()), arrow::field("d", arrow::int32())});
+  auto view = make_owned_view(arrow::Table::Make(
+      schema, {chunks(near_uniform, 0), chunks(near_uniform, 1),
+               chunks(skew, 0), chunks(skew, 1)}));
+  ASSERT_NE(view, nullptr);
+  const auto &a = *view->column(0);
+  const auto &b = *view->column(1);
+  const auto &c = *view->column(2);
+  const auto &d = *view->column(3);
+  EXPECT_EQ(a.stride(), 0);
+  EXPECT_TRUE(a.chunk_buckets().empty());
+  EXPECT_EQ(&a.chunk_ends(), &b.chunk_ends());
+  EXPECT_NE(&a.chunk_ends(), &c.chunk_ends());
+  EXPECT_FALSE(c.chunk_buckets().empty());
+  EXPECT_EQ(&c.chunk_ends(), &d.chunk_ends());
+  EXPECT_EQ(&c.chunk_buckets(), &d.chunk_buckets());
+  for (int row = 0; row < view->num_rows(); ++row) {
+    for (int i = 0; i < view->num_columns(); ++i) {
+      EXPECT_EQ(raw_value(*view->column(i), row), std::to_string(row + i % 2));
+    }
+  }
 }
 
 TEST_P(IpcForwardFilterReadTest, UniformChunksLocateByStride) {

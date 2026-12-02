@@ -28,7 +28,6 @@
 #include "db/sqlengine/parser/select_info.h"
 #include "db/sqlengine/parser/sql_info_helper.h"
 #include "db/sqlengine/parser/zvec_parser.h"
-#include "db/sqlengine/planner/forward_column_bindings.h"
 #include "db/sqlengine/planner/op_register.h"
 #include "db/sqlengine/planner/query_planner.h"
 #include "db/sqlengine/stile/predicate.h"
@@ -57,12 +56,7 @@ void global_init() {
 SQLEngine::~SQLEngine() = default;
 
 SQLEngineImpl::SQLEngineImpl(zvec::Profiler::Ptr profiler)
-    : profiler_(std::move(profiler)),
-      forward_bindings_(std::make_shared<ForwardColumnBindings>()) {}
-
-void SQLEngineImpl::clear_forward_bindings() {
-  forward_bindings_->clear();
-}
+    : profiler_(std::move(profiler)) {}
 
 Result<DocPtrList> SQLEngineImpl::execute(
     CollectionSchema::Ptr collection, SearchQuery query,
@@ -289,7 +283,6 @@ Result<QueryInfo::Ptr> SQLEngineImpl::parse_sql_info(
     return tl::make_unexpected(Status::InvalidArgument(
         "Analyze SQL info failed: ", query_info.error().c_str()));
   }
-  query_info.value()->set_forward_bindings(forward_bindings_);
   LOG_DEBUG("query_info: [%s]", query_info.value()->to_string().c_str());
   return query_info.value();
 }

@@ -494,7 +494,6 @@ Status CollectionImpl::close_unsafe() {
     }
   }
 
-  if (sql_engine_) sql_engine_->clear_forward_bindings();
   query_internal_ids_fields_.clear();
   read_only_segments_.clear();
 
@@ -668,7 +667,6 @@ Status CollectionImpl::create_index(const std::string &column_name,
 
   // forbidden writing until index is ready
   std::lock_guard write_lock(write_mtx_);
-  sql_engine_->clear_forward_bindings();
 
   if (writing_segment_->has_record()) {
     s = switch_to_new_segment_for_writing();
@@ -846,7 +844,6 @@ Status CollectionImpl::drop_index(const std::string &column_name) {
 
   // forbidden writing until index is ready
   std::lock_guard write_lock(write_mtx_);
-  sql_engine_->clear_forward_bindings();
 
   if (writing_segment_->has_record()) {
     s = switch_to_new_segment_for_writing();
@@ -1085,7 +1082,6 @@ Status CollectionImpl::optimize(const OptimizeOptions &options) {
 
     // publish new segments, retire compacted inputs and reload rebuilt
     // vector indexes
-    sql_engine_->clear_forward_bindings();
     size_t opened_index = 0;
     for (auto &task : tasks) {
       auto task_info = task->task_info();
@@ -1374,7 +1370,6 @@ Status CollectionImpl::add_column(const FieldSchema::Ptr &column_schema,
 
   // forbidden writing until index is ready
   std::lock_guard write_lock(write_mtx_);
-  sql_engine_->clear_forward_bindings();
 
   auto new_schema = std::make_shared<CollectionSchema>(*schema_);
   s = new_schema->add_field(field_copy);
@@ -1429,7 +1424,6 @@ Status CollectionImpl::drop_column(const std::string &column_name) {
 
   // forbidden writing until index is ready
   std::lock_guard write_lock(write_mtx_);
-  sql_engine_->clear_forward_bindings();
 
   auto new_schema = std::make_shared<CollectionSchema>(*schema_);
   s = new_schema->drop_field(column_name);
@@ -1488,7 +1482,6 @@ Status CollectionImpl::alter_column(const std::string &column_name,
 
   // forbidden writing until index is ready
   std::lock_guard write_lock(write_mtx_);
-  sql_engine_->clear_forward_bindings();
 
   if (!rename.empty()) {
     field_copy =

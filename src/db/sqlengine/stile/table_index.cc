@@ -54,7 +54,94 @@ const uint8_t *CpuData(const std::shared_ptr<arrow::Buffer> &buffer) {
   return buffer && buffer->is_cpu() ? buffer->data() : nullptr;
 }
 
+struct OwnedChunks {
+  std::vector<const arrow::Array *> arrays;
+  std::vector<int64_t> ends;
+  std::vector<ColumnIndex::Span> spans;
+  std::vector<uint32_t> buckets;
+};
+
 }  // namespace
+
+ColumnIndex::ColumnIndex() {
+  // Virtual row numbers also expose empty chunk lists.
+  static const std::vector<const arrow::Array *> empty_arrays;
+  static const std::vector<int64_t> empty_ends;
+  chunks_.arrays = &empty_arrays;
+  chunks_.ends = &empty_ends;
+}
+
+void ColumnIndex::set_layout(BorrowedLayout layout) {
+  chunks_ = std::move(layout);
+  const auto &ends = chunk_ends();
+  end_rows_ = ends.data();
+  if (ends.size() == 1) {
+    stride_shift_ = std::numeric_limits<int64_t>::digits;
+    local_mask_ = std::numeric_limits<int64_t>::max();
+  } else if (chunks_.stride > 0 &&
+             arrow::bit_util::IsPowerOf2(chunks_.stride)) {
+    stride_shift_ = arrow::bit_util::CountTrailingZeros(
+        static_cast<uint64_t>(chunks_.stride));
+    local_mask_ = chunks_.stride - 1;
+  } else if (chunks_.buckets && !chunks_.buckets->empty()) {
+    bucket_chunks_ = chunks_.buckets->data();
+  } else if (length_ > 0) {
+    chunks_per_row_ = static_cast<double>(ends.size()) / length_;
+  }
+}
+
+arrow::Result<ColumnIndex::Ptr> ColumnIndex::Bind(
+    std::shared_ptr<arrow::Field> field,
+    std::shared_ptr<arrow::ChunkedArray> data, BorrowedLayout layout) try {
+  if (!field || !field->type() || !data || !data->type() || !layout.owner ||
+      !layout.arrays || !layout.ends) {
+    return arrow::Status::Invalid("Incomplete borrowed Arrow column");
+  }
+  if (!data->type()->Equals(*field->type())) {
+    return arrow::Status::TypeError("Column type differs from its field: ",
+                                    field->name());
+  }
+  const auto length = data->length();
+  const auto &ends = *layout.ends;
+  if (length < 0 || ends.size() != layout.arrays->size() ||
+      ends.size() > static_cast<size_t>(data->num_chunks()) ||
+      (length == 0) != ends.empty() ||
+      (!ends.empty() && (ends.front() <= 0 || ends.back() != length)) ||
+      layout.stride < 0 ||
+      (layout.stride > 0 &&
+       (ends.empty() || ends.front() != layout.stride ||
+        static_cast<uint64_t>((length - 1) / layout.stride + 1) !=
+            ends.size()))) {
+    return arrow::Status::Invalid("Inconsistent borrowed Arrow chunk layout");
+  }
+  if (layout.buckets && !layout.buckets->empty()) {
+    if (!length || layout.stride || layout.bucket_shift < 0 ||
+        layout.bucket_shift >= std::numeric_limits<int64_t>::digits ||
+        layout.buckets->size() !=
+            ((static_cast<uint64_t>(length - 1) >> layout.bucket_shift) + 2) ||
+        layout.buckets->front() != 0 ||
+        layout.buckets->back() != ends.size() - 1) {
+      return arrow::Status::Invalid(
+          "Inconsistent borrowed Arrow chunk buckets");
+    }
+  }
+  auto column = std::shared_ptr<ColumnIndex>(new ColumnIndex);
+  if (layout.cpu_accessible) {
+    column->layout_ = LayoutOf(*field->type(), &column->byte_width_);
+    if (HasSpans(column->layout_) && !ends.empty() && !layout.read_span) {
+      return arrow::Status::Invalid("Missing borrowed Arrow span reader");
+    }
+  }
+  column->cpu_accessible_ = layout.cpu_accessible;
+  column->borrowed_ = true;
+  column->field_ = std::move(field);
+  column->data_ = std::move(data);
+  column->length_ = length;
+  column->set_layout(std::move(layout));
+  return Ptr(std::move(column));
+} catch (const std::bad_alloc &) {
+  return arrow::Status::OutOfMemory("stile: binding an Arrow column");
+}
 
 arrow::Result<ColumnIndex::Ptr> ColumnIndex::Make(
     std::shared_ptr<arrow::Field> field,
@@ -67,8 +154,11 @@ arrow::Result<ColumnIndex::Ptr> ColumnIndex::Make(
   }
   auto column = std::shared_ptr<ColumnIndex>(new ColumnIndex);
   column->layout_ = LayoutOf(*field->type(), &column->byte_width_);
-  column->arrays_.reserve(static_cast<size_t>(data->num_chunks()));
-  column->ends_.reserve(static_cast<size_t>(data->num_chunks()));
+  auto owned = std::make_shared<OwnedChunks>();
+  BorrowedLayout layout;
+  owned->arrays.reserve(static_cast<size_t>(data->num_chunks()));
+  owned->ends.reserve(static_cast<size_t>(data->num_chunks()));
+  if (HasSpans(column->layout_)) owned->spans.reserve(data->num_chunks());
   static const uint8_t kEmptyValues = 0;
   int64_t end = 0;
   for (const auto &chunk : data->chunks()) {
@@ -83,7 +173,7 @@ arrow::Result<ColumnIndex::Ptr> ColumnIndex::Make(
       column->cpu_accessible_ = false;
       column->layout_ = Layout::kOpaque;
       column->byte_width_ = 0;
-      column->spans_.clear();
+      owned->spans.clear();
     } else {
       ARROW_RETURN_NOT_OK(readable);
       ARROW_RETURN_NOT_OK(validate_full ? chunk->ValidateFull()
@@ -91,8 +181,8 @@ arrow::Result<ColumnIndex::Ptr> ColumnIndex::Make(
     }
     if (chunk->length() == 0) continue;
     end += chunk->length();
-    column->arrays_.push_back(chunk.get());
-    column->ends_.push_back(end);
+    owned->arrays.push_back(chunk.get());
+    owned->ends.push_back(end);
     if (!HasSpans(column->layout_)) continue;
     const auto &array = *chunk->data();
     const bool variable = column->layout_ == Layout::kBinary ||
@@ -115,61 +205,51 @@ arrow::Result<ColumnIndex::Ptr> ColumnIndex::Make(
       // Non-CPU memory: no spans, Arrow access only.
       column->layout_ = Layout::kOpaque;
       column->byte_width_ = 0;
-      column->spans_.clear();
+      owned->spans.clear();
       continue;
     }
-    if (variable) {
-      const int offset_width = column->layout_ == Layout::kBinary ? 4 : 8;
-      span.row_data = span.offsets + span.offset * offset_width;
-    } else if (column->layout_ == Layout::kFixedWidth) {
-      span.row_data = span.values + span.offset * column->byte_width_;
-    }
-    column->spans_.push_back(span);
+    owned->spans.push_back(span);
   }
-  const auto &ends = column->ends_;
+  const auto &ends = owned->ends;
   const int64_t length = data->length();
   if (!ends.empty()) {
-    column->stride_ = ends.front();
+    layout.stride = ends.front();
     for (size_t i = 1; i < ends.size(); ++i) {
       const int64_t rows = ends[i] - ends[i - 1];
       const bool last = i + 1 == ends.size();
-      if (last ? rows > column->stride_ : rows != column->stride_) {
-        column->stride_ = 0;
+      if (last ? rows > layout.stride : rows != layout.stride) {
+        layout.stride = 0;
         break;
       }
     }
   }
-  if (ends.size() == 1) {
-    // Every valid row is already local to chunk zero.
-    column->stride_shift_ = std::numeric_limits<int64_t>::digits;
-    column->local_mask_ = std::numeric_limits<int64_t>::max();
-  } else if (column->stride_ > 0 &&
-             arrow::bit_util::IsPowerOf2(column->stride_)) {
-    column->stride_shift_ = arrow::bit_util::CountTrailingZeros(
-        static_cast<uint64_t>(column->stride_));
-    column->local_mask_ = column->stride_ - 1;
-  }
-  if (column->stride_ == 0 && !ends.empty()) {
+  if (layout.stride == 0 && !ends.empty()) {
     // Use the largest power of two no greater than the average chunk length
     // so the number of buckets grows in proportion to the number of chunks.
     const int64_t average =
         std::max<int64_t>(1, length / static_cast<int64_t>(ends.size()));
-    while ((int64_t{1} << column->bucket_shift_) <= average / 2) {
-      ++column->bucket_shift_;
+    while ((int64_t{1} << layout.bucket_shift) <= average / 2) {
+      ++layout.bucket_shift;
     }
-    const int shift = column->bucket_shift_;
+    const int shift = layout.bucket_shift;
     const int64_t buckets = ((length - 1) >> shift) + 1;
-    column->buckets_.resize(static_cast<size_t>(buckets) + 1);
+    owned->buckets.resize(static_cast<size_t>(buckets) + 1);
     uint32_t chunk = 0;
     for (int64_t bucket = 0; bucket < buckets; ++bucket) {
       while (ends[chunk] <= (bucket << shift)) ++chunk;
-      column->buckets_[static_cast<size_t>(bucket)] = chunk;
+      owned->buckets[static_cast<size_t>(bucket)] = chunk;
     }
-    column->buckets_.back() = static_cast<uint32_t>(ends.size() - 1);
+    owned->buckets.back() = static_cast<uint32_t>(ends.size() - 1);
   }
   column->field_ = std::move(field);
   column->data_ = std::move(data);
   column->length_ = length;
+  layout.arrays = &owned->arrays;
+  layout.ends = &owned->ends;
+  layout.buckets = &owned->buckets;
+  column->owned_spans_ = owned->spans.data();
+  layout.owner = std::move(owned);
+  column->set_layout(std::move(layout));
   return Ptr(std::move(column));
 } catch (const std::bad_alloc &) {
   return arrow::Status::OutOfMemory("stile: building a column index");

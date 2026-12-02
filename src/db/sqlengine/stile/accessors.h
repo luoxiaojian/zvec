@@ -50,9 +50,7 @@ arrow::Status Unsupported(const std::string &what);
 class Rows {
  public:
   explicit Rows(const ColumnIndex &column)
-      : column_(&column),
-        spans_(column.spans().data()),
-        arrays_(column.arrays().data()) {}
+      : column_(&column), arrays_(column.arrays().data()) {}
   STILE_INLINE size_t chunk(const Row &row, int64_t *local) const {
     if (row.chunk != Row::kUnresolved) {
       *local = row.local;
@@ -60,8 +58,8 @@ class Rows {
     }
     return column_->locate(row.id, local);
   }
-  STILE_INLINE const Span &span(const Row &row, int64_t *local) const {
-    return spans_[chunk(row, local)];
+  STILE_INLINE Span span(const Row &row, int64_t *local) const {
+    return column_->span(chunk(row, local));
   }
   template <typename ArrayT>
   STILE_INLINE const ArrayT &array(const Row &row, int64_t *local) const {
@@ -71,7 +69,6 @@ class Rows {
  private:
   const ColumnIndex *column_;
   // Owned by the column, which the predicate's table keeps alive.
-  const Span *spans_;
   const arrow::Array *const *arrays_;
 };
 
@@ -92,10 +89,11 @@ struct FixedAccess {
   using Literal = T;
   static constexpr bool kUnconditional = true;
   STILE_INLINE static T Get(const Span &span, int64_t local) {
-    return reinterpret_cast<const T *>(span.row_data)[local];
+    return reinterpret_cast<const T *>(span.values)[span.offset + local];
   }
   STILE_INLINE static void prefetch(const Span &span, int64_t local) {
-    STILE_PREFETCH(reinterpret_cast<const T *>(span.row_data) + local);
+    STILE_PREFETCH(reinterpret_cast<const T *>(span.values) +
+                   (span.offset + local));
   }
 };
 
@@ -120,10 +118,12 @@ struct BinaryAccess {
   // Offsets of NULL slots are only range-checked by full validation.
   static constexpr bool kUnconditional = false;
   STILE_INLINE static void prefetch(const Span &span, int64_t local) {
-    STILE_PREFETCH(reinterpret_cast<const Offset *>(span.row_data) + local);
+    STILE_PREFETCH(reinterpret_cast<const Offset *>(span.offsets) +
+                   (span.offset + local));
   }
   STILE_INLINE static std::string_view Get(const Span &span, int64_t local) {
-    const auto *offsets = reinterpret_cast<const Offset *>(span.row_data);
+    const auto *offsets =
+        reinterpret_cast<const Offset *>(span.offsets) + span.offset;
     return std::string_view(
         reinterpret_cast<const char *>(span.values) + offsets[local],
         static_cast<size_t>(offsets[local + 1] - offsets[local]));

@@ -14,7 +14,6 @@
 
 #pragma once
 
-#include <memory>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -31,8 +30,6 @@
 #include "query_orderby_info.h"
 
 namespace zvec::sqlengine {
-
-class ForwardColumnBindings;
 
 struct FieldAndSchema {
   FieldAndSchema(std::string field, const FieldSchema *schema)
@@ -134,14 +131,6 @@ class QueryInfo {
  public:
   QueryInfo() = default;
   ~QueryInfo() = default;
-
-  // Optional collection-owned cache used when a forward filter is prepared.
-  void set_forward_bindings(std::shared_ptr<ForwardColumnBindings> bindings) {
-    forward_bindings_ = std::move(bindings);
-  }
-  ForwardColumnBindings *forward_bindings() const {
-    return forward_bindings_.get();
-  }
 
   void set_search_cond(QueryNode::Ptr value) {
     search_cond_ = std::move(value);
@@ -356,7 +345,6 @@ class QueryInfo {
   bool is_filter_unsatisfiable() const;
 
  private:
-  std::shared_ptr<ForwardColumnBindings> forward_bindings_;
   QueryNode::Ptr search_cond_{nullptr};
 
   QueryNode::Ptr invert_cond_{nullptr};

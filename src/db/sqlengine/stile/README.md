@@ -106,7 +106,7 @@ int main() {
 
 1. 查询规划器按原有规则选择是否使用逐候选正排过滤。
 2. 向量或全文召回节点准备检索时调用 `DocFilter::compute_filter()`。过滤器捕获 forward 读取状态，将表达式绑定到对应的 Arrow schema，并检查根类型。
-3. 对 sealed IPC，过滤器将 `ForwardReadView` 的 Arrow `Field`、`ChunkedArray` 和行数绑定到 Stile。虚拟行号只需字段和行数。SQL 引擎通过 `QueryInfo` 提供可选的缓存，让同一 Collection 的查询复用各列的 chunk 边界和缓冲区地址。每个过滤器单独编译并持有自己的谓词。DDL 换列或压缩释放缓存后，已准备的谓词仍持有原 Arrow 缓冲区。
+3. 对 sealed IPC，`DocFilter` 通过 `ColumnIndex::Bind()` 借用 `ForwardColumn` 已准备好的 Arrow 分块边界、数组及缓冲区。边界相同的列可以共享行号定位信息，各列仍使用自己的值和有效性缓冲区。规则布局按步长定位，接近规则的布局先估计块号再用边界核对，高度不均匀的布局使用共享分桶表缩小查找范围。每个谓词持有其读取的列快照，DDL 换列或压缩后，已准备的谓词仍可读取原数据。虚拟行号只需字段和行数。
 4. 编译成功后，过滤器对各候选行调用 `matches()`。遇到不支持的表达式或超出编译预算时，过滤器使用已绑定的 Arrow 表达式求值。删除和倒排等条件仍由 `DocFilter` 组合处理。
 
 writing/memory、Parquet 等没有 owning view 的路径继续使用 locked fetch；不支持的 sealed IPC 表达式继续从 view 读取并交给 Arrow。bitmap 与倒排执行路径保持原有行为。优化器是否选择 single-stage 与表达式本身是否可编译是两回事，例如 LIKE、IN、EQ 等不能仅凭解释器能力推断其普通 SQL 执行路径。
