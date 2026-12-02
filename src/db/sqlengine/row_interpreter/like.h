@@ -10,7 +10,7 @@
 #include <arrow/compute/api_scalar.h>
 #include <arrow/result.h>
 
-namespace zvec::stile::internal {
+namespace zvec::row_interpreter::internal {
 
 // Interpret case-sensitive LIKE patterns that reduce to a substring, prefix
 // or suffix search under Arrow's rules. Other patterns are handled by Arrow.
@@ -63,4 +63,4 @@ class LikeMatcher {
   std::string literal_;
 };
 
-}  // namespace zvec::stile::internal
+}  // namespace zvec::row_interpreter::internal

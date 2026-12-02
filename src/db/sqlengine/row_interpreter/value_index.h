@@ -15,7 +15,7 @@
 #include <unordered_map>
 #include <vector>
 
-namespace zvec::stile::internal {
+namespace zvec::row_interpreter::internal {
 
 template <typename T>
 uint64_t Bits(T value) {
@@ -151,4 +151,4 @@ template <typename Value>
 using IndexFor = std::conditional_t<std::is_same_v<Value, std::string_view>,
                                     StringIndex, KeyIndex>;
 
-}  // namespace zvec::stile::internal
+}  // namespace zvec::row_interpreter::internal

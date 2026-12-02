@@ -22,19 +22,19 @@
 #include <gtest/gtest.h>
 #include "db/sqlengine/common/util.h"
 #include "db/sqlengine/planner/ops/contain_op.h"
-#include "db/sqlengine/stile/predicate.h"
+#include "db/sqlengine/row_interpreter/predicate.h"
 
 namespace zvec::test {
 namespace {
 namespace cp = arrow::compute;
+using row_interpreter::ListMembership;
+using row_interpreter::Truth;
 using sqlengine::ContainOp;
-using stile::ListMembership;
-using stile::Truth;
 
-class StileListMembershipTest : public testing::Test {
+class RowInterpreterListMembershipTest : public testing::Test {
  protected:
   static void SetUpTestSuite() {
-    ASSERT_OK(stile::Initialize());
+    ASSERT_OK(row_interpreter::Initialize());
     static const auto status = ContainOp::register_op();
     ASSERT_OK(status);
   }
@@ -48,8 +48,9 @@ class StileListMembershipTest : public testing::Test {
                            const std::shared_ptr<arrow::Array> &arrow_lists,
                            const std::shared_ptr<arrow::Array> &arrow_members) {
     auto schema = arrow::schema({arrow::field("items", lists->type())});
-    ASSERT_OK_AND_ASSIGN(auto index, stile::TableIndex::Make(arrow::Table::Make(
-                                         schema, arrow::ArrayVector{lists})));
+    ASSERT_OK_AND_ASSIGN(auto binding,
+                         row_interpreter::TableBinding::Make(arrow::Table::Make(
+                             schema, arrow::ArrayVector{lists})));
     for (const auto mode :
          {ListMembership::Mode::kAny, ListMembership::Mode::kAll}) {
       const auto &name = mode == ListMembership::Mode::kAll
@@ -71,7 +72,7 @@ class StileListMembershipTest : public testing::Test {
           std::static_pointer_cast<arrow::BooleanArray>(result.make_array());
       ASSERT_EQ(expected->length(), lists->length());
 
-      stile::FunctionRegistry registry;
+      row_interpreter::FunctionRegistry registry;
       ASSERT_OK(registry.add_list_membership(
           name, [mode, nulls](const cp::Expression::Call &call) {
             const auto &options =
@@ -79,12 +80,14 @@ class StileListMembershipTest : public testing::Test {
             return ListMembership{mode, nulls, options.args.value_set};
           }));
       ASSERT_OK_AND_ASSIGN(auto bound, bind(members));
-      EXPECT_TRUE(
-          stile::Predicate::Compile(bound, index).status().IsNotImplemented());
-      stile::CompileOptions options;
+      EXPECT_TRUE(row_interpreter::CompiledPredicate::Compile(bound, binding)
+                      .status()
+                      .IsNotImplemented());
+      row_interpreter::CompileOptions options;
       options.functions = &registry;
-      ASSERT_OK_AND_ASSIGN(auto predicate,
-                           stile::Predicate::Compile(bound, index, options));
+      ASSERT_OK_AND_ASSIGN(
+          auto predicate,
+          row_interpreter::CompiledPredicate::Compile(bound, binding, options));
       std::vector<int64_t> rows(lists->length());
       std::iota(rows.begin(), rows.end(), 0);
       std::vector<Truth> batch(rows.size());
@@ -101,7 +104,7 @@ class StileListMembershipTest : public testing::Test {
   }
 };
 
-TEST_F(StileListMembershipTest, NullListsElementsAndDuplicateMembers) {
+TEST_F(RowInterpreterListMembershipTest, NullListsElementsAndDuplicateMembers) {
   auto make_lists = [](bool skip_null_elements)
       -> arrow::Result<std::shared_ptr<arrow::Array>> {
     auto values = std::make_shared<arrow::Int32Builder>();
@@ -140,7 +143,7 @@ TEST_F(StileListMembershipTest, NullListsElementsAndDuplicateMembers) {
   }
 }
 
-TEST_F(StileListMembershipTest, AllMembersAcrossBitMaskBoundaries) {
+TEST_F(RowInterpreterListMembershipTest, AllMembersAcrossBitMaskBoundaries) {
   std::vector<int32_t> sequence(257);
   std::iota(sequence.begin(), sequence.end(), 0);
   auto values = std::make_shared<arrow::Int32Builder>();
@@ -163,7 +166,7 @@ TEST_F(StileListMembershipTest, AllMembersAcrossBitMaskBoundaries) {
   }
 }
 
-TEST_F(StileListMembershipTest, SignedZerosMatchAndNaNDoesNot) {
+TEST_F(RowInterpreterListMembershipTest, SignedZerosMatchAndNaNDoesNot) {
   const auto nan = std::numeric_limits<double>::quiet_NaN();
   auto values = std::make_shared<arrow::DoubleBuilder>();
   arrow::ListBuilder lists(arrow::default_memory_pool(), values);

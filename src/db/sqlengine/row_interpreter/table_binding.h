@@ -14,17 +14,17 @@
 #include <arrow/table.h>
 #include <arrow/type.h>
 
-namespace zvec::stile {
+namespace zvec::row_interpreter {
 
-// One column of an Arrow table, indexed for point access.
+// An Arrow column bound for row-by-row access.
 //
-// The index retains the column's buffers through `data()`. Regular chunk
+// The binding retains the column's buffers through `data()`. Regular chunk
 // layouts use direct lookup. Irregular layouts use an estimate or a bucket
-// and verify the result against the actual chunk ends. The index is
+// and verify the result against the actual chunk ends. The binding is
 // immutable and safe to share across threads and predicates.
-class ColumnIndex final {
+class ColumnBinding final {
  public:
-  using Ptr = std::shared_ptr<const ColumnIndex>;
+  using Ptr = std::shared_ptr<const ColumnBinding>;
 
   // How evaluators read the column.
   enum class Layout {
@@ -116,7 +116,7 @@ class ColumnIndex final {
   const std::vector<int64_t> &chunk_ends() const {
     return *chunks_.ends;
   }
-  bool shares_chunk_layout(const ColumnIndex &other) const {
+  bool shares_chunk_layout(const ColumnBinding &other) const {
     if (chunks_.ends == other.chunks_.ends) return true;
     if (borrowed_ && other.borrowed_) return false;
     return chunk_ends() == other.chunk_ends();
@@ -154,7 +154,7 @@ class ColumnIndex final {
   }
 
  private:
-  ColumnIndex();
+  ColumnBinding();
   void set_layout(BorrowedLayout layout);
 
   size_t irregular_chunk(int64_t row) const {
@@ -212,20 +212,21 @@ class ColumnIndex final {
 };
 
 // Equally long columns under one schema. Composing one from shared
-// ColumnIndex objects copies no data, so callers can cache columns and build
-// a TableIndex per projection. The projection schema supplies the field names.
-class TableIndex final {
+// ColumnBinding objects copies no data, so callers can cache columns and build
+// a TableBinding per projection. The projection schema supplies the field
+// names.
+class TableBinding final {
  public:
-  using Ptr = std::shared_ptr<const TableIndex>;
+  using Ptr = std::shared_ptr<const TableBinding>;
 
   static arrow::Result<Ptr> Make(const std::shared_ptr<arrow::Table> &table,
                                  bool validate_full = false);
+  static arrow::Result<Ptr> Make(
+      std::shared_ptr<arrow::Schema> schema, int64_t num_rows,
+      const std::vector<ColumnBinding::Ptr> &columns);
   static arrow::Result<Ptr> Make(std::shared_ptr<arrow::Schema> schema,
                                  int64_t num_rows,
-                                 const std::vector<ColumnIndex::Ptr> &columns);
-  static arrow::Result<Ptr> Make(std::shared_ptr<arrow::Schema> schema,
-                                 int64_t num_rows,
-                                 std::vector<ColumnIndex::Ptr> &&columns);
+                                 std::vector<ColumnBinding::Ptr> &&columns);
 
   const std::shared_ptr<arrow::Schema> &schema() const {
     return schema_;
@@ -236,20 +237,20 @@ class TableIndex final {
   int num_columns() const {
     return static_cast<int>(columns_.size());
   }
-  const ColumnIndex::Ptr &column(int i) const {
+  const ColumnBinding::Ptr &column(int i) const {
     return columns_[static_cast<size_t>(i)];
   }
 
  private:
-  TableIndex(std::shared_ptr<arrow::Schema> schema, int64_t num_rows,
-             std::vector<ColumnIndex::Ptr> columns)
+  TableBinding(std::shared_ptr<arrow::Schema> schema, int64_t num_rows,
+               std::vector<ColumnBinding::Ptr> columns)
       : schema_(std::move(schema)),
         num_rows_(num_rows),
         columns_(std::move(columns)) {}
 
   std::shared_ptr<arrow::Schema> schema_;
   int64_t num_rows_;
-  std::vector<ColumnIndex::Ptr> columns_;
+  std::vector<ColumnBinding::Ptr> columns_;
 };
 
-}  // namespace zvec::stile
+}  // namespace zvec::row_interpreter
