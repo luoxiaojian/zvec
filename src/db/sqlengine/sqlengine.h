@@ -26,9 +26,6 @@ class SQLEngine {
   using Ptr = std::shared_ptr<SQLEngine>;
   virtual ~SQLEngine();
 
-  // Release cached Arrow columns before maintenance replaces mapped storage.
-  virtual void clear_forward_bindings() = 0;
-
   virtual Result<DocPtrList> execute(
       CollectionSchema::Ptr collection, SearchQuery query,
       const std::vector<Segment::Ptr> &segments) = 0;

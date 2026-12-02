@@ -19,26 +19,46 @@
 #include <arrow/acero/exec_plan.h>
 #include <arrow/table.h>
 #include <zvec/ailego/logger/logger.h>
-#include "db/sqlengine/planner/forward_column_bindings.h"
 #include "db/sqlengine/planner/invert_search.h"
 
 namespace zvec::sqlengine {
 namespace {
 
+arrow::Result<stile::ColumnIndex::Ptr> BindForwardColumn(
+    const ForwardColumn::Ptr &column) {
+  if (column->layout() == ForwardColumn::Layout::kRowId) {
+    return stile::ColumnIndex::MakeRowNumberChecked(column->field(),
+                                                    column->length());
+  }
+  const auto &status = column->buffer_read_status();
+  if (!status.ok() && !status.IsNotImplemented()) return status;
+
+  stile::ColumnIndex::BorrowedLayout layout;
+  layout.owner = column;
+  layout.arrays = &column->arrays();
+  layout.ends = &column->chunk_ends();
+  layout.stride = column->stride();
+  layout.buckets = &column->chunk_buckets();
+  layout.bucket_shift = column->bucket_shift();
+  layout.cpu_accessible = status.ok();
+  if (column->layout() != ForwardColumn::Layout::kOpaque) {
+    layout.read_span = [](const void *owner, size_t chunk) {
+      const auto &span =
+          static_cast<const ForwardColumn *>(owner)->spans()[chunk];
+      return stile::ColumnIndex::Span{span.validity, span.values, span.offsets,
+                                      span.offset, span.length};
+    };
+  }
+  return stile::ColumnIndex::Bind(column->field(), column->data(),
+                                  std::move(layout));
+}
+
 arrow::Result<std::unique_ptr<stile::Predicate>> CompileForwardPredicate(
-    const arrow::compute::Expression &bound, const ForwardReadView &view,
-    SegmentID segment, ForwardColumnBindings *shared_bindings) try {
-  // Directly constructed filters can bind the same Arrow columns locally.
-  std::optional<ForwardColumnBindings> local_bindings;
-  auto &bindings =
-      shared_bindings ? *shared_bindings : local_bindings.emplace();
+    const arrow::compute::Expression &bound, const ForwardReadView &view) try {
   std::vector<stile::ColumnIndex::Ptr> columns;
   columns.reserve(view.num_columns());
   for (int i = 0; i < view.num_columns(); ++i) {
-    const auto &column = view.column(i);
-    ARROW_ASSIGN_OR_RAISE(
-        auto index, bindings.bind(segment, column->field(), column->data(),
-                                  view.num_rows()));
+    ARROW_ASSIGN_OR_RAISE(auto index, BindForwardColumn(view.column(i)));
     columns.push_back(std::move(index));
   }
   ARROW_ASSIGN_OR_RAISE(auto table,
@@ -131,9 +151,7 @@ Status DocFilter::compute_filter() {
       return Status::InternalError("Forward filter expression is not boolean");
     }
     if (forward_view_) {
-      auto compiled =
-          CompileForwardPredicate(bound, *forward_view_, segment_->id(),
-                                  query_info_->forward_bindings());
+      auto compiled = CompileForwardPredicate(bound, *forward_view_);
       if (!compiled.ok()) {
         return Status::InternalError("Compile forward filter failed: ",
                                      compiled.status().ToString());

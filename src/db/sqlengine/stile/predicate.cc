@@ -309,7 +309,8 @@ class Compiler {
                         referenced_.end());
     }
     for (const auto *column : referenced_) {
-      if (column != first && column->chunk_ends() != ends) return nullptr;
+      if (column != first && !column->shares_chunk_layout(*first))
+        return nullptr;
     }
     return first;
   }
