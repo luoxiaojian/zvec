@@ -350,15 +350,15 @@ TEST(RowInterpreterKeyIndexTest,
   for (uint64_t home : {uint64_t{0}, uint64_t{511}}) {
     row_interpreter::internal::KeyIndex index(128);
     const uint64_t base = home << 55;
-    for (uint64_t i = 0; i < 64; ++i)
-      EXPECT_EQ(index.insert((base + i) * inverse), static_cast<int32_t>(i));
+    for (uint64_t i = 0; i < 64; ++i) index.insert((base + i) * inverse);
     for (uint64_t i = 0; i < 64; ++i) {
       const auto key = (base + i) * inverse;
-      EXPECT_EQ(index.find(key), static_cast<int32_t>(i));
-      EXPECT_EQ(index.insert(key), static_cast<int32_t>(i));
+      EXPECT_TRUE(index.contains(key));
+      EXPECT_NO_THROW(index.insert(key));
     }
     index.finish();
-    EXPECT_EQ(index.size(), 64);
+    for (uint64_t i = 0; i < 64; ++i)
+      EXPECT_TRUE(index.contains((base + i) * inverse));
     EXPECT_FALSE(index.contains((base + 64) * inverse));
     EXPECT_THROW(index.insert((base + 64) * inverse), std::length_error);
   }
@@ -374,16 +374,12 @@ TEST(RowInterpreterKeyIndexTest,
   for (uint64_t home = 0; home < 64; ++home) {
     for (uint64_t ordinal = 0; ordinal < (home == 63 ? 1u : 2u); ++ordinal) {
       const auto key = ((home << 55) + ordinal) * inverse;
-      EXPECT_EQ(index.insert(key), static_cast<int32_t>(keys.size()));
+      index.insert(key);
       keys.push_back(key);
     }
   }
   index.finish();
-  for (size_t i = 0; i < keys.size(); ++i) {
-    EXPECT_EQ(index.find(keys[i]), static_cast<int32_t>(i));
-    EXPECT_TRUE(index.contains(keys[i]));
-  }
-  EXPECT_EQ(index.find(2 * inverse), -1);
+  for (uint64_t key : keys) EXPECT_TRUE(index.contains(key));
   EXPECT_FALSE(index.contains(2 * inverse));
 }
 

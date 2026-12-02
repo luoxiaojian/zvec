@@ -17,7 +17,6 @@
 #include <arrow/compute/api_scalar.h>
 #include <arrow/type_traits.h>
 #include "accessors.h"
-#include "functions.h"
 #include "like.h"
 #include "value_index.h"
 
@@ -431,128 +430,6 @@ class In final : public Leaf<In<ColumnT>> {
   Behavior behavior_;
   bool set_has_null_ = false;
   IndexFor<Value> set_;
-};
-
-// ListMembership (see row_interpreter/functions.h): operator== on numbers, so
-// one key for +0/-0 and none for NaN; bytewise on binary values.
-template <typename ListArrayT, typename ElementArrayT, bool kAll>
-class Membership final
-    : public Leaf<Membership<ListArrayT, ElementArrayT, kAll>> {
- public:
-  using Element =
-      std::decay_t<decltype(std::declval<const ElementArrayT &>().Value(0))>;
-  static constexpr bool kBinary = std::is_same_v<Element, std::string_view>;
-
-  Membership(ListColumn<ListArrayT> lists, const ElementArrayT &values,
-             ListMembership::Nulls nulls)
-      : lists_(std::move(lists)),
-        skip_nulls_(nulls == ListMembership::Nulls::kSkip),
-        set_(static_cast<size_t>(values.length())) {
-    for (int64_t i = 0; i < values.length(); ++i) {
-      if (skip_nulls_ && values.IsNull(i)) continue;
-      uint64_t key;
-      if constexpr (kBinary) {
-        set_.insert(values.GetView(i));
-      } else if (Key(values.Value(i), &key)) {
-        set_.insert(key);
-      } else {
-        unmatchable_ = true;  // NaN equals nothing.
-      }
-    }
-    mask_ = set_.size() >= 64 ? ~uint64_t{0} : (uint64_t{1} << set_.size()) - 1;
-    set_.finish();
-  }
-
-  ZVEC_ROW_INTERPRETER_INLINE Tf eval_one(const Row &row) const {
-    int64_t local;
-    const ListArrayT *list = lists_.list(row, &local);
-    if (!list) return kTfNull;
-    const auto &values = static_cast<const ElementArrayT &>(*list->values());
-    const int64_t begin = list->value_offset(local);
-    const int64_t end = begin + list->value_length(local);
-    if constexpr (kAll) {
-      if (unmatchable_) return kTfFalse;
-      if (set_.size() == 0) return kTfTrue;
-      if (end - begin < set_.size()) return kTfFalse;
-      if (set_.size() <= 64) {
-        uint64_t found = 0;
-        for (int64_t i = begin; i < end && found != mask_; ++i) {
-          const int32_t index = find(values, i);
-          if (index >= 0) found |= uint64_t{1} << index;
-        }
-        return ToTf(found == mask_);
-      }
-      // Use a small stack frame for typical sets. The larger frame processes
-      // every set within the default compilation budget in one pass.
-      if (set_.size() <= 256) return match_windows<4>(values, begin, end);
-      return match_windows<1024>(values, begin, end);
-    } else {
-      for (int64_t i = begin; i < end; ++i) {
-        if (contains(values, i)) return kTfTrue;
-      }
-      return kTfFalse;
-    }
-  }
-  ZVEC_ROW_INTERPRETER_INLINE void prefetch_one(const Row &row) const {
-    lists_.prefetch(row);
-  }
-  int cost() const override {
-    return 16;
-  }
-
- private:
-  template <size_t Words>
-  Tf match_windows(const ElementArrayT &values, int64_t begin,
-                   int64_t end) const {
-    uint64_t seen[Words];
-    constexpr int64_t width = Words * 64;
-    for (int64_t base = 0; base < set_.size(); base += width) {
-      auto remaining = std::min<int64_t>(width, set_.size() - base);
-      std::fill_n(seen, (remaining + 63) / 64, uint64_t{0});
-      for (auto i = begin; i < end && remaining; ++i) {
-        const auto bit = static_cast<uint64_t>(find(values, i) - base);
-        if (bit >= static_cast<uint64_t>(width)) continue;
-        auto &word = seen[bit >> 6];
-        const auto mask = uint64_t{1} << (bit & 63);
-        remaining -= (word & mask) == 0;
-        word |= mask;
-      }
-      if (remaining) return kTfFalse;
-    }
-    return kTfTrue;
-  }
-  static bool Key(Element value, uint64_t *key) {
-    if constexpr (std::is_floating_point_v<Element>) {
-      if (std::isnan(value)) return false;
-      if (value == 0) value = 0;
-    }
-    *key = Bits(value);
-    return true;
-  }
-  bool contains(const ElementArrayT &values, int64_t i) const {
-    if (skip_nulls_ && values.IsNull(i)) return false;
-    if constexpr (kBinary) {
-      return set_.contains(values.GetView(i));
-    } else {
-      uint64_t key;
-      return Key(values.Value(i), &key) && set_.contains(key);
-    }
-  }
-  int32_t find(const ElementArrayT &values, int64_t i) const {
-    if (skip_nulls_ && values.IsNull(i)) return -1;
-    if constexpr (kBinary) {
-      return set_.find(values.GetView(i));
-    } else {
-      uint64_t key;
-      return Key(values.Value(i), &key) ? set_.find(key) : -1;
-    }
-  }
-
-  ListColumn<ListArrayT> lists_;
-  bool skip_nulls_;
-  IndexFor<Element> set_;
-  bool unmatchable_ = false;
-  uint64_t mask_ = 0;
 };
 
 }  // namespace zvec::row_interpreter::internal

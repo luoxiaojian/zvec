@@ -44,8 +44,8 @@ without allocating a value per row.
 
 A compiled predicate retains its table binding and the buffers it reads.
 Queries can keep using a captured view after DDL replaces a column. Keep
-the shared buffers immutable while they are in use and the expression,
-compile options and function registry stable during compilation. Once
+the shared buffers immutable while they are in use and the expression
+and compile options stable during compilation. Once
 published, a predicate supports concurrent reads. The collection still
 coordinates DDL, close and worker lifetimes.
 
@@ -104,11 +104,19 @@ a true result. False, null and out-of-range rows produce false.
 row number. The batch forms, `match_many()` and `evaluate_many()`, follow
 the same rules and take input and output arrays of at least `count` entries.
 
+HNSW collects a group of neighbors when it expands a node. A future batch
+filter callback could pass candidate row numbers from that group to
+`match_many()`, which prefetches column data for several rows before
+evaluating them. As in the current search, neighbors that fail the predicate
+can still be explored even though they cannot enter the result set.
+The current search callback passes one key at a time to
+`DocFilter`, so per-candidate query benchmarks exercise `matches()`.
+
 ## Supported expressions and fallback
 
 The interpreter supports boolean fields and literals, comparisons against
 a literal, `and` / `or` and their Kleene variants, `invert`, null checks,
-`is_in` and selected lossless numeric casts. Support depends on the bound
+scalar `is_in` and selected lossless numeric casts. Support depends on the bound
 kernel, types, options and layout. Plain and Kleene boolean operators each
 follow their Arrow null semantics.
 
@@ -116,9 +124,11 @@ follow their Arrow null semantics.
   such as `abc%`, `%abc` and `%abc%`. Substring literals are limited to
   64 bytes. Other patterns, including those with `_` or without wildcards,
   use Arrow.
-- **List membership** can be enabled for custom Arrow functions through
-  `FunctionRegistry`. `DocFilter` currently supplies no such mappings for
-  SQL `CONTAIN_*` functions.
+- **Set and list predicates.** A scalar `pid IN (3, 5)` uses Arrow's built-in
+  `is_in`. SQL `CONTAIN_ANY` and `CONTAIN_ALL` operate on list elements.
+  When either appears in a per-candidate forward predicate, `DocFilter`
+  evaluates the whole predicate with Arrow Compute. The interpreter can
+  still test a list for null or compare its length with a literal.
 - **Fallback** applies to the whole expression when compilation returns
   `NotImplemented` or `CapacityError`. `DocFilter` reports binding,
   validation and other compilation errors to the caller.
@@ -138,8 +148,8 @@ budget, the remaining comparisons compile individually.
 Run these tests from the repository root with a configured test build.
 
 ```sh
-cmake --build build --target row_interpreter_predicate_test row_interpreter_list_membership_test forward_filter_read_test forward_filter_collection_test
-ctest --test-dir build -R '^(row_interpreter_(predicate|list_membership)_test|forward_filter_(read|collection)_test)$' --output-on-failure
+cmake --build build --target row_interpreter_predicate_test forward_filter_read_test forward_filter_collection_test
+ctest --test-dir build -R '^(row_interpreter_predicate_test|forward_filter_(read|collection)_test)$' --output-on-failure
 ```
 
 For new operators, compare results against Arrow and test fallback for

@@ -141,8 +141,6 @@ class Compiler {
     }
     if (name == "match_like" && args.size() == 1) return like_call(*call);
     if (name == "is_in" && args.size() == 1) return in_call(*call);
-    if (const auto *membership = checks_.membership_for(*call))
-      return membership_call(args[0], *membership);
     return Unsupported("function " + name);
   }
 
@@ -476,57 +474,6 @@ class Compiler {
           node->add(*chunk);
       node->finish();
       return node;
-    });
-  }
-
-  NodeResult membership_call(const cp::Expression &argument,
-                             const ListMembership &membership) {
-    const ColumnBinding *column = field_of(argument);
-    if (!column || !membership.values) {
-      return Unsupported("list membership operands");
-    }
-    const bool all = membership.mode == ListMembership::Mode::kAll;
-    return VisitList(*column, [&](auto lists) -> NodeResult {
-      const auto &element = column->type()->field(0)->type();
-      if (!membership.values->type()->Equals(*element)) {
-        return Unsupported("list membership value type");
-      }
-      ARROW_RETURN_NOT_OK(checks_.check_set_chunk(*membership.values->data()));
-      using ListArrayT = typename decltype(lists)::Array;
-      auto make = [&](const auto *values) -> NodeResult {
-        using ElementArrayT =
-            std::remove_cv_t<std::remove_pointer_t<decltype(values)>>;
-        if (all) {
-          return std::make_unique<Membership<ListArrayT, ElementArrayT, true>>(
-              lists, *values, membership.nulls);
-        }
-        return std::make_unique<Membership<ListArrayT, ElementArrayT, false>>(
-            lists, *values, membership.nulls);
-      };
-      const auto &values = *membership.values;
-      switch (element->id()) {
-#define ZVEC_ROW_INTERPRETER_ELEMENT(ID, ARRAY) \
-  case arrow::Type::ID:                         \
-    return make(static_cast<const arrow::ARRAY *>(&values));
-        ZVEC_ROW_INTERPRETER_ELEMENT(INT8, Int8Array)
-        ZVEC_ROW_INTERPRETER_ELEMENT(INT16, Int16Array)
-        ZVEC_ROW_INTERPRETER_ELEMENT(INT32, Int32Array)
-        ZVEC_ROW_INTERPRETER_ELEMENT(INT64, Int64Array)
-        ZVEC_ROW_INTERPRETER_ELEMENT(UINT8, UInt8Array)
-        ZVEC_ROW_INTERPRETER_ELEMENT(UINT16, UInt16Array)
-        ZVEC_ROW_INTERPRETER_ELEMENT(UINT32, UInt32Array)
-        ZVEC_ROW_INTERPRETER_ELEMENT(UINT64, UInt64Array)
-        ZVEC_ROW_INTERPRETER_ELEMENT(FLOAT, FloatArray)
-        ZVEC_ROW_INTERPRETER_ELEMENT(DOUBLE, DoubleArray)
-        ZVEC_ROW_INTERPRETER_ELEMENT(BOOL, BooleanArray)
-        ZVEC_ROW_INTERPRETER_ELEMENT(STRING, StringArray)
-        ZVEC_ROW_INTERPRETER_ELEMENT(LARGE_STRING, LargeStringArray)
-        ZVEC_ROW_INTERPRETER_ELEMENT(BINARY, BinaryArray)
-        ZVEC_ROW_INTERPRETER_ELEMENT(LARGE_BINARY, LargeBinaryArray)
-#undef ZVEC_ROW_INTERPRETER_ELEMENT
-        default:
-          return Unsupported("list element type " + element->ToString());
-      }
     });
   }
 
