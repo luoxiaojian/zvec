@@ -136,11 +136,6 @@ Status DocFilter::compute_filter() {
       LOG_DEBUG("Forward filter locked fetch: segment[%d] rows[%zu]",
                 segment_->id(), static_cast<size_t>(forward_rows_));
     }
-    auto init_status = stile::Initialize();
-    if (!init_status.ok()) {
-      return Status::InternalError("Initialize forward evaluator failed: ",
-                                   init_status.ToString());
-    }
     auto bind_res = forward_filter_expr_->Bind(*schema);
     if (!bind_res.ok()) {
       return Status::InternalError("Bind forward filter expression failed: ",
