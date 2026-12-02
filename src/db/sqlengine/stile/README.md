@@ -1,8 +1,8 @@
 # Stile：候选行谓词解释器
 
-Stile 是 zvec SQL 执行器的内部模块，位于 `zvec::stile` 命名空间。它将已经绑定的 Arrow boolean 表达式编译为只读求值树，在候选行上直接读取列缓冲区，避免逐行构造 Arrow Scalar 和 ExecBatch。
+Stile 是一个只依赖 Arrow 和 C++ 标准库的候选行谓词解释器，在 zvec 中位于 `zvec::stile` 命名空间。它将已经绑定的 Arrow boolean 表达式编译为只读求值树，在候选行上直接读取列缓冲区，避免逐行构造 Arrow Scalar 和 ExecBatch。
 
-模块随 zvec 一起构建，复用项目中的 Arrow。Collection 查询由 `DocFilter` 自动接入；业务调用方仍使用原有查询接口，无需直接操作这些内部类型。
+模块随 zvec 一起构建，复用项目中的 Arrow。也可以将本目录单独取出，使用 `predicate.h` 和 Arrow Compute 接入其他程序。zvec 的 Collection 查询通过 `DocFilter` 自动绑定列和表达式。
 
 ## 核心接口
 
@@ -106,7 +106,7 @@ int main() {
 
 1. 查询规划器决定是否形成 single-stage 的 per-candidate forward 表达式。
 2. `DocFilter::compute_filter()` 捕获 forward 读取状态，初始化模块、绑定表达式并检查根类型。
-3. 对 sealed IPC 的 `ForwardReadView`，每个列快照在首次使用时构建 `ColumnIndex`，后续查询共享。每个查询按投影组合列索引，并在整棵谓词编译成功后使用 Stile。DDL 发布新的列快照时，已准备的谓词仍持有原索引。
+3. 对 sealed IPC，查询层从 `ForwardReadView` 取得 Arrow 的 `Field`、`ChunkedArray` 和行数，绑定到 Stile 的 `ColumnIndex`。虚拟行号只需字段和行数。每个打开的 Collection 在 SQL 引擎内复用同一 segment、同一列快照的索引；每次查询按投影组合索引并编译谓词。DDL 或压缩发布新数据时，查询层释放缓存，已准备的谓词通过自己的引用持有原 Arrow 缓冲区。
 4. 候选过滤调用 `matches()`；删除、倒排等其他过滤仍由 `DocFilter` 组合处理。
 
 writing/memory、Parquet 等没有 owning view 的路径继续使用 locked fetch；不支持的 sealed IPC 表达式继续从 view 读取并交给 Arrow。bitmap 与倒排执行路径保持原有行为。优化器是否选择 single-stage 与表达式本身是否可编译是两回事，例如 LIKE、IN、EQ 等不能仅凭解释器能力推断其普通 SQL 执行路径。

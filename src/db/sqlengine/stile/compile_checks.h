@@ -4,7 +4,7 @@
 #pragma once
 
 #include <unordered_map>
-#include "db/sqlengine/stile/predicate.h"
+#include "predicate.h"
 
 namespace zvec::stile::internal {
 

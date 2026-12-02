@@ -1,7 +1,7 @@
 // Copyright 2025-present the zvec project
 // SPDX-License-Identifier: Apache-2.0
 
-#include "db/sqlengine/stile/functions.h"
+#include "functions.h"
 #include <utility>
 
 namespace zvec::stile {

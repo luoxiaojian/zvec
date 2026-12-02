@@ -20,8 +20,8 @@
 #include <arrow/scalar.h>
 #include <arrow/type_traits.h>
 #include <arrow/util/bit_util.h>
-#include "db/sqlengine/stile/predicate.h"
-#include "db/sqlengine/stile/table_index.h"
+#include "predicate.h"
+#include "table_index.h"
 
 #if defined(__GNUC__) || defined(__clang__)
 #define STILE_PREFETCH(address) __builtin_prefetch(address)

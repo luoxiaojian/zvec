@@ -16,8 +16,8 @@
 #include <memory>
 #include <arrow/compute/expression.h>
 #include <arrow/result.h>
-#include "db/sqlengine/stile/functions.h"
-#include "db/sqlengine/stile/table_index.h"
+#include "functions.h"
+#include "table_index.h"
 
 namespace zvec::stile {
 

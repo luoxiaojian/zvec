@@ -16,10 +16,10 @@
 #include <arrow/array.h>
 #include <arrow/compute/api_scalar.h>
 #include <arrow/type_traits.h>
-#include "db/sqlengine/stile/accessors.h"
-#include "db/sqlengine/stile/functions.h"
-#include "db/sqlengine/stile/like.h"
-#include "db/sqlengine/stile/value_index.h"
+#include "accessors.h"
+#include "functions.h"
+#include "like.h"
+#include "value_index.h"
 
 namespace zvec::stile::internal {
 

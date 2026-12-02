@@ -30,6 +30,7 @@
 #include <zvec/db/config.h>
 #include "db/common/file_helper.h"
 #include "db/sqlengine/planner/doc_filter.h"
+#include "db/sqlengine/planner/stile_column_bindings.h"
 #include "index/utils/utils.h"
 
 namespace zvec::test {
@@ -104,6 +105,7 @@ class ForwardFilterReadTest : public testing::TestWithParam<bool> {
   }
 
   void TearDown() override {
+    forward_bindings_->clear();
     segment_.reset();
     versions_.reset();
     deletes_.reset();
@@ -147,6 +149,7 @@ class ForwardFilterReadTest : public testing::TestWithParam<bool> {
       segment_->remove_writing_forward_block();
     }
     auto meta = *segment_->meta();
+    forward_bindings_->clear();
     segment_.reset();
     auto options = options_;
     options.read_only_ = true;
@@ -191,7 +194,8 @@ class ForwardFilterReadTest : public testing::TestWithParam<bool> {
       info->add_forward_filter_schema_ptr(column, field);
     }
     return std::make_unique<sqlengine::DocFilter>(
-        segment_, info, nullptr, std::make_unique<cp::Expression>(expression));
+        segment_, info, nullptr, std::make_unique<cp::Expression>(expression),
+        forward_bindings_);
   }
 
   static ForwardReadView::Ptr make_owned_view(TablePtr table) {
@@ -255,6 +259,8 @@ class ForwardFilterReadTest : public testing::TestWithParam<bool> {
   IDMap::Ptr id_map_;
   DeleteStore::Ptr deletes_;
   VersionManager::Ptr versions_;
+  std::shared_ptr<sqlengine::StileColumnBindings> forward_bindings_{
+      std::make_shared<sqlengine::StileColumnBindings>()};
   SegmentOptions options_{};
   Segment::Ptr segment_;
 };
@@ -1223,17 +1229,52 @@ TEST_P(ForwardFilterReadTest, LongLikeSubstringFallsBackAndRecovers) {
     EXPECT_EQ(candidate->is_filtered(row), row >= 2) << row;
 }
 
+TEST(ForwardColumnBindingsTest, RebindingAndClearingReleaseOldSnapshots) {
+  sqlengine::StileColumnBindings bindings;
+  const auto field = arrow::field("value", arrow::int32());
+  auto first = arrow::MakeArrayFromScalar(arrow::Int32Scalar(1), 3);
+  ASSERT_TRUE(first.ok());
+  auto second = arrow::MakeArrayFromScalar(arrow::Int32Scalar(2), 3);
+  ASSERT_TRUE(second.ok());
+  const auto first_data = std::make_shared<arrow::ChunkedArray>(*first);
+  auto second_data = std::make_shared<arrow::ChunkedArray>(*second);
+  std::weak_ptr<arrow::ChunkedArray> snapshot = second_data;
+  std::weak_ptr<const stile::ColumnIndex> old_index;
+  {
+    auto bound = bindings.bind(1, field, first_data, 3);
+    ASSERT_TRUE(bound.ok());
+    old_index = *bound;
+    auto other_segment = bindings.bind(2, field, first_data, 3);
+    ASSERT_TRUE(other_segment.ok());
+    EXPECT_NE(*other_segment, *bound);
+  }
+  EXPECT_FALSE(old_index.expired());
+  std::weak_ptr<const stile::ColumnIndex> new_index;
+  {
+    // The name, field, segment and length match, but the buffers changed.
+    auto bound = bindings.bind(1, field, second_data, 3);
+    ASSERT_TRUE(bound.ok());
+    EXPECT_TRUE(old_index.expired());
+    EXPECT_EQ((*bound)->data(), second_data);
+    new_index = *bound;
+  }
+  second_data.reset();
+  EXPECT_FALSE(snapshot.expired());
+  EXPECT_FALSE(new_index.expired());
+  bindings.clear();
+  EXPECT_TRUE(new_index.expired());
+  EXPECT_TRUE(snapshot.expired());
+}
+
 TEST_P(IpcForwardFilterReadTest, ConcurrentPredicatesShareStileColumns) {
   ASSERT_NO_FATAL_FAILURE(create(24));
   ASSERT_NO_FATAL_FAILURE(reopen_persisted());
   auto view = capture({"i32"});
   ASSERT_NE(view, nullptr);
   // A failed first attempt must leave this column available for the next query.
-  auto failed = view->column(0)->get_or_make_stile_index(
-      [](const ForwardColumn &) -> arrow::Result<stile::ColumnIndex::Ptr> {
-        return arrow::Status::OutOfMemory("injected failure");
-      });
-  ASSERT_TRUE(failed.status().IsOutOfMemory());
+  auto failed = forward_bindings_->bind(
+      segment_->id(), view->column(0)->field(), nullptr, view->num_rows());
+  ASSERT_TRUE(failed.status().IsTypeError());
 
   constexpr size_t kReaders = 8;
   const std::vector<std::string> columns{"i32", LOCAL_ROW_ID};
@@ -1310,6 +1351,7 @@ TEST_P(IpcForwardFilterReadTest, CompiledPredicateSurvivesRetirementAndDdl) {
   EXPECT_EQ(old_index.lock()->type()->id(), arrow::Type::INT32);
   EXPECT_FALSE(replacement->is_filtered(1));
   EXPECT_TRUE(replacement->is_filtered(2));
+  forward_bindings_->clear();
   ASSERT_TRUE(segment_->destroy().ok());
   // Concurrent readers reuse the prepared predicate and its original INT32
   // buffers after the segment is destroyed.
@@ -1634,7 +1676,8 @@ TEST_P(ForwardFilterReadTest, SealedDeletionMatchesSegmentFilter) {
     ASSERT_NE(live, nullptr);
     auto filtered = filter({"i32"}, cp::literal(true));
     auto info = std::make_shared<sqlengine::QueryInfo>();
-    sqlengine::DocFilter unfiltered(segment_, info, nullptr, nullptr);
+    sqlengine::DocFilter unfiltered(segment_, info, nullptr, nullptr,
+                                    forward_bindings_);
     ASSERT_TRUE(filtered->compute_filter().ok());
     ASSERT_TRUE(unfiltered.compute_filter().ok());
     // Sealed IPC replaces the locked segment lookup; Parquet keeps it.
@@ -1687,14 +1730,15 @@ TEST_P(ForwardFilterReadTest, BindFailureAndUnfilteredDeletionRemainUnchanged) {
                                               schema_->get_field("i32"));
   auto missing = std::make_unique<sqlengine::DocFilter>(
       segment_, missing_info, nullptr,
-      std::make_unique<cp::Expression>(cp::literal(true)));
+      std::make_unique<cp::Expression>(cp::literal(true)), forward_bindings_);
   auto status = missing->compute_filter();
   EXPECT_FALSE(status.ok());
   EXPECT_NE(status.message().find("Prepare forward read failed"),
             std::string::npos);
   EXPECT_TRUE(missing->is_filtered(1));
   auto info = std::make_shared<sqlengine::QueryInfo>();
-  sqlengine::DocFilter unfiltered(segment_, info, nullptr, nullptr);
+  sqlengine::DocFilter unfiltered(segment_, info, nullptr, nullptr,
+                                  forward_bindings_);
   ASSERT_TRUE(unfiltered.compute_filter().ok());
   EXPECT_FALSE(unfiltered.is_filtered(1));
   EXPECT_TRUE(unfiltered.is_filtered(7));

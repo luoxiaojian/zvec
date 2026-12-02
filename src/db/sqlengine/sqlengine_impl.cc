@@ -30,6 +30,7 @@
 #include "db/sqlengine/parser/zvec_parser.h"
 #include "db/sqlengine/planner/op_register.h"
 #include "db/sqlengine/planner/query_planner.h"
+#include "db/sqlengine/planner/stile_column_bindings.h"
 #include "db/sqlengine/stile/predicate.h"
 
 namespace zvec::sqlengine {
@@ -56,7 +57,12 @@ void global_init() {
 SQLEngine::~SQLEngine() = default;
 
 SQLEngineImpl::SQLEngineImpl(zvec::Profiler::Ptr profiler)
-    : profiler_(std::move(profiler)) {}
+    : profiler_(std::move(profiler)),
+      forward_bindings_(std::make_shared<StileColumnBindings>()) {}
+
+void SQLEngineImpl::clear_forward_bindings() {
+  forward_bindings_->clear();
+}
 
 Result<DocPtrList> SQLEngineImpl::execute(
     CollectionSchema::Ptr collection, SearchQuery query,
@@ -343,7 +349,7 @@ SQLEngineImpl::search_by_query_info(
   global_init();
 
   ScopedProfilerStage stage_guard(profiler_, "build_query_plan");
-  QueryPlanner planner(collection.get());
+  QueryPlanner planner(collection.get(), forward_bindings_);
   auto plan_info =
       planner.make_plan(segments, profiler_->trace_id(), query_infos);
   if (!plan_info) {

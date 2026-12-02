@@ -1,7 +1,7 @@
 // Copyright 2025-present the zvec project
 // SPDX-License-Identifier: Apache-2.0
 
-#include "db/sqlengine/stile/predicate.h"
+#include "predicate.h"
 #include <algorithm>
 #include <functional>
 #include <new>
@@ -10,8 +10,8 @@
 #include <vector>
 #include <arrow/compute/api_scalar.h>
 #include <arrow/compute/cast.h>
-#include "db/sqlengine/stile/compile_checks.h"
-#include "db/sqlengine/stile/nodes.h"
+#include "compile_checks.h"
+#include "nodes.h"
 
 namespace zvec::stile {
 namespace internal {

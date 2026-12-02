@@ -27,19 +27,23 @@
 
 namespace zvec::sqlengine {
 
+class StileColumnBindings;
+
 class DocFilter : public IndexFilter {
  public:
   using Ptr = std::shared_ptr<DocFilter>;
 
   DocFilter(Segment::Ptr segment, QueryInfo::Ptr query_info,
             std::unique_ptr<arrow::acero::Declaration> forward_plan,
-            std::unique_ptr<arrow::compute::Expression> forward_filter)
+            std::unique_ptr<arrow::compute::Expression> forward_filter,
+            std::shared_ptr<StileColumnBindings> forward_bindings)
       : segment_(std::move(segment)),
         query_info_(std::move(query_info)),
         delete_filter_(segment_->get_filter()),
         invert_cond_(query_info_->invert_cond()),
         forward_plan_(std::move(forward_plan)),
-        forward_filter_expr_(std::move(forward_filter)) {}
+        forward_filter_expr_(std::move(forward_filter)),
+        forward_bindings_(std::move(forward_bindings)) {}
 
   Status compute_filter();
 
@@ -77,6 +81,7 @@ class DocFilter : public IndexFilter {
   // segment is sealed later; an owning view rejects candidates beyond it.
   uint64_t forward_rows_{0};
   ForwardReadView::Ptr forward_view_;
+  std::shared_ptr<StileColumnBindings> forward_bindings_;
   std::unique_ptr<stile::Predicate> stile_predicate_;
   // Sealed IPC replacement for delete_filter_: same results without a
   // per-candidate segment lock. Null keeps delete_filter_.

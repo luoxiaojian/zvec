@@ -5,7 +5,7 @@
 // Apache Arrow 21 (cpp/src/arrow/compute/kernels/scalar_string_ascii.cc),
 // licensed under the Apache License 2.0. See NOTICE.
 
-#include "db/sqlengine/stile/like.h"
+#include "like.h"
 #include <optional>
 
 namespace zvec::stile::internal {
