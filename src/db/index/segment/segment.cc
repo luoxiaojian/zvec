@@ -2786,7 +2786,7 @@ class SealedDeletionFilter final : public IndexFilter {
 
   // Requires a fixed-width uint64 column with one raw span per chunk.
   static bool Supports(const ForwardColumn &doc_ids) {
-    return doc_ids.buffer_read_status().ok() &&
+    return doc_ids.supports_typed_cpu_reads() &&
            doc_ids.layout() == ForwardColumn::Layout::kFixedWidth &&
            doc_ids.type()->id() == arrow::Type::UINT64 &&
            doc_ids.spans().size() == doc_ids.arrays().size();

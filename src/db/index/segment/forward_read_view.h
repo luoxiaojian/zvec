@@ -126,9 +126,9 @@ class ForwardColumn final {
   int bucket_shift() const {
     return chunks_->bucket_shift;
   }
-  // Status of typed CPU access across all chunks, including nested buffers.
-  const arrow::Status &buffer_read_status() const {
-    return buffer_read_status_;
+  // Whether all chunk buffers (including children) support typed CPU loads.
+  bool supports_typed_cpu_reads() const {
+    return supports_typed_cpu_reads_;
   }
 
   std::optional<Location> locate(uint64_t row) const;
@@ -176,7 +176,7 @@ class ForwardColumn final {
   std::vector<Span> spans_;
   std::vector<const arrow::Array *> arrays_;
   std::shared_ptr<const ChunkLayout> chunks_;
-  arrow::Status buffer_read_status_;
+  bool supports_typed_cpu_reads_{true};
 };
 
 // A query's projection: shared columns arranged in the query's column order.

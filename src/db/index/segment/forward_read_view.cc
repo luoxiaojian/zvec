@@ -58,29 +58,29 @@ const uint8_t *CpuData(const std::shared_ptr<arrow::Buffer> &buffer) {
 }
 
 // Check every buffer before a consumer dereferences it as a typed CPU value.
-arrow::Status CheckCpuBuffers(const arrow::ArrayData &data, unsigned depth) {
+arrow::Status CheckCpuBuffers(const arrow::ArrayData &data, unsigned depth,
+                              bool *cpu_readable) {
   if (!data.type) return arrow::Status::Invalid("Missing Arrow array type");
-  if (depth > 128)
-    return arrow::Status::CapacityError("Arrow array nesting exceeds 128");
+  if (depth > 128) {
+    *cpu_readable = false;
+    return arrow::Status::OK();
+  }
   for (const auto &buffer : data.buffers) {
     if (!buffer) continue;
-    if (!buffer->is_cpu())
-      return arrow::Status::NotImplemented("Forward buffer is not on the CPU");
-    if (buffer->size() < 0 || (buffer->size() && !buffer->data()))
+    if (buffer->size() < 0)
+      return arrow::Status::Invalid("Negative Arrow buffer size");
+    if (!buffer->is_cpu()) {
+      *cpu_readable = false;
+    } else if (buffer->size() && !buffer->data()) {
       return arrow::Status::Invalid("Invalid forward CPU buffer");
+    }
   }
   for (const auto &child : data.child_data) {
     if (!child) return arrow::Status::Invalid("Missing Arrow array child");
-    ARROW_RETURN_NOT_OK(CheckCpuBuffers(*child, depth + 1));
+    ARROW_RETURN_NOT_OK(CheckCpuBuffers(*child, depth + 1, cpu_readable));
   }
-  if (data.dictionary) return CheckCpuBuffers(*data.dictionary, depth + 1);
-  return arrow::Status::OK();
-}
-
-arrow::Status CheckBufferRead(const arrow::ArrayData &data) {
-  ARROW_RETURN_NOT_OK(CheckCpuBuffers(data, 0));
-  if (!arrow::util::CheckAlignment(data, arrow::util::kValueAlignment))
-    return arrow::Status::Invalid("Arrow buffer lacks natural value alignment");
+  if (data.dictionary)
+    return CheckCpuBuffers(*data.dictionary, depth + 1, cpu_readable);
   return arrow::Status::OK();
 }
 
@@ -169,10 +169,11 @@ arrow::Result<ForwardColumn::Ptr> ForwardColumn::Make(
   static const uint8_t kEmptyValues = 0;
   int64_t end = 0;
   for (const auto &chunk : data->chunks()) {
-    if (column->buffer_read_status_.ok() ||
-        column->buffer_read_status_.IsNotImplemented()) {
-      auto status = CheckBufferRead(*chunk->data());
-      if (!status.ok()) column->buffer_read_status_ = std::move(status);
+    ARROW_RETURN_NOT_OK(
+        CheckCpuBuffers(*chunk->data(), 0, &column->supports_typed_cpu_reads_));
+    if (column->supports_typed_cpu_reads_) {
+      column->supports_typed_cpu_reads_ = arrow::util::CheckAlignment(
+          *chunk->data(), arrow::util::kValueAlignment);
     }
     if (chunk->length() == 0) continue;
     end += chunk->length();
