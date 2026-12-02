@@ -12,12 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#include "db/sqlengine/planner/stile_column_bindings.h"
+#include "db/sqlengine/planner/forward_column_bindings.h"
 #include <mutex>
 
 namespace zvec::sqlengine {
 
-arrow::Result<stile::ColumnIndex::Ptr> StileColumnBindings::bind(
+arrow::Result<stile::ColumnIndex::Ptr> ForwardColumnBindings::bind(
     SegmentID segment, const std::shared_ptr<arrow::Field> &field,
     const std::shared_ptr<arrow::ChunkedArray> &data, int64_t rows) {
   if (!field || (data && data->length() != rows)) {
@@ -48,7 +48,7 @@ arrow::Result<stile::ColumnIndex::Ptr> StileColumnBindings::bind(
   return index;
 }
 
-void StileColumnBindings::clear() {
+void ForwardColumnBindings::clear() {
   std::unique_lock lock(mutex_);
   columns_.clear();
 }

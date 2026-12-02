@@ -26,7 +26,7 @@ namespace zvec::sqlengine {
 
 // Collection-local bindings for immutable Arrow columns. A prepared predicate
 // keeps its own reference when maintenance releases the collection's bindings.
-class StileColumnBindings {
+class ForwardColumnBindings {
  public:
   // A null array represents a virtual uint64 row number.
   arrow::Result<stile::ColumnIndex::Ptr> bind(

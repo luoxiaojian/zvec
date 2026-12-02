@@ -30,7 +30,7 @@
 
 namespace zvec::sqlengine {
 
-class StileColumnBindings;
+class ForwardColumnBindings;
 
 class SQLEngineImpl : public SQLEngine {
  public:
@@ -80,7 +80,7 @@ class SQLEngineImpl : public SQLEngine {
 
  private:
   zvec::Profiler::Ptr profiler_;
-  std::shared_ptr<StileColumnBindings> forward_bindings_;
+  std::shared_ptr<ForwardColumnBindings> forward_bindings_;
   std::string execution_time_info_{};
 };
 

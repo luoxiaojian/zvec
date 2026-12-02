@@ -19,15 +19,19 @@
 #include <arrow/acero/exec_plan.h>
 #include <arrow/table.h>
 #include <zvec/ailego/logger/logger.h>
+#include "db/sqlengine/planner/forward_column_bindings.h"
 #include "db/sqlengine/planner/invert_search.h"
-#include "db/sqlengine/planner/stile_column_bindings.h"
 
 namespace zvec::sqlengine {
 namespace {
 
 arrow::Result<std::unique_ptr<stile::Predicate>> CompileForwardPredicate(
     const arrow::compute::Expression &bound, const ForwardReadView &view,
-    SegmentID segment, StileColumnBindings &bindings) try {
+    SegmentID segment, ForwardColumnBindings *shared_bindings) try {
+  // Directly constructed filters can bind the same Arrow columns locally.
+  std::optional<ForwardColumnBindings> local_bindings;
+  auto &bindings =
+      shared_bindings ? *shared_bindings : local_bindings.emplace();
   std::vector<stile::ColumnIndex::Ptr> columns;
   columns.reserve(view.num_columns());
   for (int i = 0; i < view.num_columns(); ++i) {
@@ -127,8 +131,9 @@ Status DocFilter::compute_filter() {
       return Status::InternalError("Forward filter expression is not boolean");
     }
     if (forward_view_) {
-      auto compiled = CompileForwardPredicate(
-          bound, *forward_view_, segment_->id(), *forward_bindings_);
+      auto compiled =
+          CompileForwardPredicate(bound, *forward_view_, segment_->id(),
+                                  query_info_->forward_bindings());
       if (!compiled.ok()) {
         return Status::InternalError("Compile forward filter failed: ",
                                      compiled.status().ToString());
