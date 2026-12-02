@@ -123,15 +123,19 @@ arrow::Result<ColumnBinding::Ptr> ColumnBinding::Bind(
           "Inconsistent borrowed Arrow chunk buckets");
     }
   }
+  if (layout.direct_spans && layout.direct_spans->size() != ends.size())
+    return arrow::Status::Invalid("Inconsistent borrowed Arrow span count");
   auto column = std::shared_ptr<ColumnBinding>(new ColumnBinding);
   if (layout.cpu_accessible) {
     column->layout_ = LayoutOf(*field->type(), &column->byte_width_);
-    if (HasSpans(column->layout_) && !ends.empty() && !layout.read_span) {
+    if (HasSpans(column->layout_) && !ends.empty() &&
+        !layout.read_span && !layout.direct_spans) {
       return arrow::Status::Invalid("Missing borrowed Arrow span reader");
     }
   }
   column->cpu_accessible_ = layout.cpu_accessible;
   column->borrowed_ = true;
+  if (layout.direct_spans) column->direct_spans_ = layout.direct_spans->data();
   column->field_ = std::move(field);
   column->data_ = std::move(data);
   column->length_ = length;
@@ -245,7 +249,7 @@ arrow::Result<ColumnBinding::Ptr> ColumnBinding::Make(
   layout.arrays = &owned->arrays;
   layout.ends = &owned->ends;
   layout.buckets = &owned->buckets;
-  column->owned_spans_ = owned->spans.data();
+  column->direct_spans_ = owned->spans.data();
   layout.owner = std::move(owned);
   column->set_layout(std::move(layout));
   return Ptr(std::move(column));

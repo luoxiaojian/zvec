@@ -137,8 +137,22 @@ struct BinaryAccess {
   }
 };
 
+// A compiled leaf may address a retained span table directly.
+class DirectSpanRows : public Rows {
+ public:
+  explicit DirectSpanRows(const ColumnBinding &column)
+      : Rows(column), spans_(column.direct_spans()) {}
+  ZVEC_ROW_INTERPRETER_INLINE const Span &span(const Row &row,
+                                                int64_t *local) const {
+    return spans_[chunk(row, local)];
+  }
+
+ private:
+  const Span *spans_;
+};
+
 // Flat columns read raw spans.
-template <typename AccessT>
+template <typename AccessT, typename RowAccess = Rows>
 class SpanColumn {
  public:
   using Access = AccessT;
@@ -175,7 +189,7 @@ class SpanColumn {
   }
 
  private:
-  Rows rows_;
+  RowAccess rows_;
 };
 
 // Virtual row numbers: the value is the row, never NULL.
@@ -321,6 +335,9 @@ NodeResult VisitColumn(const ColumnBinding &column, Make &&make) {
       break;
     default:
       return Unsupported("column layout of " + column.type()->ToString());
+  }
+  if (column.type()->id() == arrow::Type::INT32 && column.direct_spans()) {
+    return make(SpanColumn<FixedAccess<int32_t>, DirectSpanRows>(column));
   }
   switch (column.type()->id()) {
 #define ZVEC_ROW_INTERPRETER_FIXED(ID, CTYPE) \

@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include "db/common/arrow_chunk_span.h"
+
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -39,13 +41,7 @@ class ColumnBinding final {
   };
 
   // Raw buffers and Arrow slice offset of one non-empty chunk.
-  struct Span {
-    const uint8_t *validity;  // null when the chunk has no NULLs
-    const uint8_t *values;
-    const uint8_t *offsets;  // binary layouts only
-    int64_t offset;
-    int64_t length;
-  };
+  using Span = ::zvec::ArrowChunkSpan;
 
   // Immutable metadata prepared by an Arrow column owner. Each end is the
   // exclusive cumulative end of a non-empty chunk, in the order of arrays.
@@ -61,6 +57,8 @@ class ColumnBinding final {
     int bucket_shift = 0;
     Span (*read_span)(const void *owner, size_t chunk) = nullptr;
     bool cpu_accessible = true;
+    // Optional immutable span table with the same lifetime as owner.
+    const std::vector<Span> *direct_spans = nullptr;
   };
 
   // Bind trusted metadata in constant time. The owner must keep all vectors
@@ -106,8 +104,11 @@ class ColumnBinding final {
     return cpu_accessible_;
   }
   // Available on the fixed-width, bitmap and binary layouts.
+  const Span *direct_spans() const {
+    return direct_spans_;
+  }
   Span span(size_t chunk) const {
-    return owned_spans_ ? owned_spans_[chunk]
+    return direct_spans_ ? direct_spans_[chunk]
                         : chunks_.read_span(chunks_.owner.get(), chunk);
   }
   const std::vector<const arrow::Array *> &arrays() const {
@@ -182,7 +183,7 @@ class ColumnBinding final {
   int byte_width_ = 0;
   bool cpu_accessible_ = true;
   BorrowedLayout chunks_;
-  const Span *owned_spans_ = nullptr;
+  const Span *direct_spans_ = nullptr;
   const int64_t *end_rows_ = nullptr;
   const uint32_t *bucket_chunks_ = nullptr;
   bool borrowed_ = false;

@@ -275,6 +275,26 @@ TEST_F(RowInterpreterPredicateTest,
     };
     ASSERT_OK_AND_ASSIGN(auto without_buckets,
                          ColumnBinding::Bind(column.field(), chunks, borrowed));
+    struct RetainedSpans {
+      ColumnBinding::Ptr source;
+      std::vector<ColumnBinding::Span> spans;
+    };
+    auto retained = std::make_shared<RetainedSpans>();
+    retained->source = binding->column(0);
+    borrowed.owner = retained;
+    borrowed.read_span = nullptr;
+    borrowed.direct_spans = &retained->spans;
+    EXPECT_FALSE(ColumnBinding::Bind(column.field(), chunks, borrowed).ok());
+    for (size_t i = 0; i < column.chunk_ends().size(); ++i)
+      retained->spans.push_back(column.span(i));
+    ASSERT_OK_AND_ASSIGN(auto with_spans,
+                         ColumnBinding::Bind(column.field(), chunks, borrowed));
+    EXPECT_EQ(with_spans->direct_spans(), retained->spans.data());
+    for (size_t i = 0; i < retained->spans.size(); ++i) {
+      EXPECT_EQ(with_spans->span(i).values, column.span(i).values);
+      EXPECT_EQ(with_spans->span(i).offset, column.span(i).offset);
+      EXPECT_EQ(with_spans->span(i).validity, column.span(i).validity);
+    }
     int row = 0;
     for (size_t chunk = 0; chunk < layout.lengths.size(); ++chunk) {
       EXPECT_EQ(column.chunk_begin(chunk), row);

@@ -14,6 +14,8 @@
 
 #pragma once
 
+#include "db/common/arrow_chunk_span.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -67,13 +69,7 @@ class ForwardColumn final {
   // Raw Arrow buffers of one non-empty chunk, resolved once per column. Valid
   // while this column is alive. Every index is relative to Arrow's array
   // offset: row r of the span is element (offset + r) of each buffer.
-  struct Span {
-    const uint8_t *validity;  // Null when the chunk has no validity bitmap.
-    const uint8_t *values;
-    const uint8_t *offsets;  // Variable-width layouts only, else null.
-    int64_t offset;
-    int64_t length;
-  };
+  using Span = ::zvec::ArrowChunkSpan;
 
   struct Location {
     int chunk_index;  // Index into spans() and arrays(); empty chunks skipped.

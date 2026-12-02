@@ -37,6 +37,10 @@ arrow::Result<row_interpreter::ColumnBinding::Ptr> BindForwardColumn(
   layout.stride = column->stride();
   layout.buckets = &column->chunk_buckets();
   layout.bucket_shift = column->bucket_shift();
+  if (column->layout() == ForwardColumn::Layout::kFixedWidth &&
+      column->field()->type()->id() == arrow::Type::INT32) {
+    layout.direct_spans = &column->spans();
+  }
   if (column->layout() != ForwardColumn::Layout::kOpaque) {
     layout.read_span = [](const void *owner, size_t chunk) {
       const auto &span =
