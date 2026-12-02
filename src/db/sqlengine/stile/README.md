@@ -16,7 +16,7 @@ Stile 是一个只依赖 Arrow 和 C++ 标准库的候选行谓词解释器，�
 | `Predicate::evaluate(row)` | 返回 `Truth::kTrue`、`kFalse` 或 `kNull`；调用方必须保证行号合法 |
 | `match_many()` / `evaluate_many()` | 批量求值；当前生产候选链路使用的是单行 `matches()` |
 
-`Compile()` 也会调用 `Initialize()`，但不能替代绑定原始表达式之前的初始化。
+zvec 的 SQL 引擎分别初始化 Arrow Compute 和 Stile。独立使用 Stile 时，在绑定原始表达式前调用 `stile::Initialize()` 即可。它会确保 Arrow Compute 已就绪。并发调用、重复调用以及后续的 `Compile()` 都会复用同一份内置函数快照。
 
 ## 最小使用示例
 

@@ -14,6 +14,7 @@
 
 #include "db/sqlengine/sqlengine_impl.h"
 #include <unordered_map>
+#include <arrow/compute/initialize.h>
 #include <zvec/ailego/internal/platform.h>
 #include <zvec/ailego/logger/logger.h>
 #include <zvec/db/doc.h>
@@ -38,10 +39,14 @@ void global_init() {
   static std::once_flag once;
   // run once
   std::call_once(once, []() {
-    auto status = stile::Initialize();
+    auto status = arrow::compute::Initialize();
     if (!status.ok()) {
-      LOG_ERROR("forward evaluator init failed: [%s]",
-                status.ToString().c_str());
+      LOG_ERROR("arrow compute init failed: [%s]", status.ToString().c_str());
+      abort();
+    }
+    status = stile::Initialize();
+    if (!status.ok()) {
+      LOG_ERROR("stile init failed: [%s]", status.ToString().c_str());
       abort();
     }
     status = OpRegister::register_ops();

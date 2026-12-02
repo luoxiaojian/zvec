@@ -7,6 +7,7 @@
 #include <arrow/array/validate.h>
 #include <arrow/compute/api.h>
 #include <arrow/compute/function.h>
+#include <arrow/compute/initialize.h>
 #include <arrow/compute/registry.h>
 #include <arrow/util/config.h>
 #include "validation.h"
@@ -51,6 +52,8 @@ struct Builtins {
   std::unordered_map<std::string, Function> named;
   std::unordered_map<arrow::Type::type, Function> casts;
   Builtins() {
+    auto status = cp::Initialize();
+    if (!status.ok()) throw InitializationFailure{std::move(status)};
     auto *registry = cp::GetFunctionRegistry();
     for (const char *name :
          {"equal", "not_equal", "less", "less_equal", "greater",
@@ -149,7 +152,6 @@ arrow::Status CheckKernel(const cp::Expression::Call &call) {
 }  // namespace
 
 arrow::Status Initialize() try {
-  ARROW_RETURN_NOT_OK(cp::Initialize());
   (void)KnownFunctions();
   return arrow::Status::OK();
 } catch (InitializationFailure &failure) {
