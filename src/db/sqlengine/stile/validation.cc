@@ -1,7 +1,7 @@
 // Copyright 2025-present the zvec project
 // SPDX-License-Identifier: Apache-2.0
 
-#include "db/sqlengine/stile/validation.h"
+#include "validation.h"
 #include <arrow/util/align_util.h>
 
 namespace zvec::stile::internal {

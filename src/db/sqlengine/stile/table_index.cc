@@ -1,13 +1,13 @@
 // Copyright 2025-present the zvec project
 // SPDX-License-Identifier: Apache-2.0
 
-#include "db/sqlengine/stile/table_index.h"
+#include "table_index.h"
 #include <limits>
 #include <utility>
 #include <arrow/type_traits.h>
 #include <arrow/util/bit_util.h>
 #include <arrow/util/checked_cast.h>
-#include "db/sqlengine/stile/validation.h"
+#include "validation.h"
 
 namespace zvec::stile {
 namespace {

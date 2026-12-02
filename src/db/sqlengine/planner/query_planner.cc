@@ -43,7 +43,10 @@ namespace zvec::sqlengine {
 namespace cp = ::arrow::compute;
 namespace ac = ::arrow::acero;
 
-QueryPlanner::QueryPlanner(CollectionSchema *schema) : schema_(schema) {}
+QueryPlanner::QueryPlanner(
+    CollectionSchema *schema,
+    std::shared_ptr<StileColumnBindings> forward_bindings)
+    : schema_(schema), forward_bindings_(std::move(forward_bindings)) {}
 
 template <typename T>
 auto convert_node_to_value(const QueryNode::Ptr &node) {
@@ -553,9 +556,9 @@ DocFilter::Ptr QueryPlanner::build_doc_filter(
     })});
     forward_filter.reset();
   }
-  return std::make_shared<DocFilter>(seg, query_info,
-                                     std::move(forward_filter_plan),
-                                     std::move(forward_filter));
+  return std::make_shared<DocFilter>(
+      seg, query_info, std::move(forward_filter_plan),
+      std::move(forward_filter), forward_bindings_);
 }
 
 Result<PlanInfo::Ptr> QueryPlanner::vector_scan(

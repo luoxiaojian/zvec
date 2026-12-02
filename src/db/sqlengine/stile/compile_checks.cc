@@ -1,7 +1,7 @@
 // Copyright 2025-present the zvec project
 // SPDX-License-Identifier: Apache-2.0
 
-#include "db/sqlengine/stile/compile_checks.h"
+#include "compile_checks.h"
 #include <limits>
 #include <unordered_map>
 #include <arrow/array/validate.h>
@@ -9,7 +9,7 @@
 #include <arrow/compute/function.h>
 #include <arrow/compute/registry.h>
 #include <arrow/util/config.h>
-#include "db/sqlengine/stile/validation.h"
+#include "validation.h"
 
 // Kernel identity checks and LIKE initialization rely on Arrow 21 semantics.
 #if ARROW_VERSION_MAJOR != 21

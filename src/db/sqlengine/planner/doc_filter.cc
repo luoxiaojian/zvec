@@ -20,26 +20,21 @@
 #include <arrow/table.h>
 #include <zvec/ailego/logger/logger.h>
 #include "db/sqlengine/planner/invert_search.h"
+#include "db/sqlengine/planner/stile_column_bindings.h"
 
 namespace zvec::sqlengine {
 namespace {
 
-arrow::Result<stile::ColumnIndex::Ptr> MakeStileColumnIndex(
-    const ForwardColumn &column) {
-  if (column.layout() == ForwardColumn::Layout::kRowId) {
-    return stile::ColumnIndex::MakeRowNumberChecked(column.field(),
-                                                    column.length());
-  }
-  return stile::ColumnIndex::Make(column.field(), column.data());
-}
-
 arrow::Result<std::unique_ptr<stile::Predicate>> CompileForwardPredicate(
-    const arrow::compute::Expression &bound, const ForwardReadView &view) try {
+    const arrow::compute::Expression &bound, const ForwardReadView &view,
+    SegmentID segment, StileColumnBindings &bindings) try {
   std::vector<stile::ColumnIndex::Ptr> columns;
   columns.reserve(view.num_columns());
   for (int i = 0; i < view.num_columns(); ++i) {
-    ARROW_ASSIGN_OR_RAISE(auto index, view.column(i)->get_or_make_stile_index(
-                                          MakeStileColumnIndex));
+    const auto &column = view.column(i);
+    ARROW_ASSIGN_OR_RAISE(
+        auto index, bindings.bind(segment, column->field(), column->data(),
+                                  view.num_rows()));
     columns.push_back(std::move(index));
   }
   ARROW_ASSIGN_OR_RAISE(auto table,
@@ -132,7 +127,8 @@ Status DocFilter::compute_filter() {
       return Status::InternalError("Forward filter expression is not boolean");
     }
     if (forward_view_) {
-      auto compiled = CompileForwardPredicate(bound, *forward_view_);
+      auto compiled = CompileForwardPredicate(
+          bound, *forward_view_, segment_->id(), *forward_bindings_);
       if (!compiled.ok()) {
         return Status::InternalError("Compile forward filter failed: ",
                                      compiled.status().ToString());
