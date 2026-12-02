@@ -30,9 +30,6 @@ arrow::Result<stile::ColumnIndex::Ptr> BindForwardColumn(
     return stile::ColumnIndex::MakeRowNumberChecked(column->field(),
                                                     column->length());
   }
-  const auto &status = column->buffer_read_status();
-  if (!status.ok() && !status.IsNotImplemented()) return status;
-
   stile::ColumnIndex::BorrowedLayout layout;
   layout.owner = column;
   layout.arrays = &column->arrays();
@@ -40,7 +37,6 @@ arrow::Result<stile::ColumnIndex::Ptr> BindForwardColumn(
   layout.stride = column->stride();
   layout.buckets = &column->chunk_buckets();
   layout.bucket_shift = column->bucket_shift();
-  layout.cpu_accessible = status.ok();
   if (column->layout() != ForwardColumn::Layout::kOpaque) {
     layout.read_span = [](const void *owner, size_t chunk) {
       const auto &span =
@@ -53,12 +49,17 @@ arrow::Result<stile::ColumnIndex::Ptr> BindForwardColumn(
                                   std::move(layout));
 }
 
-arrow::Result<std::unique_ptr<stile::Predicate>> CompileForwardPredicate(
-    const arrow::compute::Expression &bound, const ForwardReadView &view) try {
+}  // namespace
+
+arrow::Result<std::unique_ptr<stile::Predicate>>
+DocFilter::CompileForwardPredicate(const arrow::compute::Expression &bound,
+                                   const ForwardReadView &view) try {
   std::vector<stile::ColumnIndex::Ptr> columns;
   columns.reserve(view.num_columns());
   for (int i = 0; i < view.num_columns(); ++i) {
-    ARROW_ASSIGN_OR_RAISE(auto index, BindForwardColumn(view.column(i)));
+    const auto &column = view.column(i);
+    if (!column->supports_typed_cpu_reads()) return nullptr;
+    ARROW_ASSIGN_OR_RAISE(auto index, BindForwardColumn(column));
     columns.push_back(std::move(index));
   }
   ARROW_ASSIGN_OR_RAISE(auto table,
@@ -75,8 +76,6 @@ arrow::Result<std::unique_ptr<stile::Predicate>> CompileForwardPredicate(
 } catch (const std::bad_alloc &) {
   return arrow::Status::OutOfMemory("Prepare Stile forward predicate");
 }
-
-}  // namespace
 
 Status DocFilter::compute_filter() {
   forward_prepared_ = false;

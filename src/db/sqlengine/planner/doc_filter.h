@@ -56,6 +56,9 @@ class DocFilter : public IndexFilter {
  private:
   friend class zvec::test::ForwardFilterReadTest;
 
+  static arrow::Result<std::unique_ptr<stile::Predicate>>
+  CompileForwardPredicate(const arrow::compute::Expression &bound,
+                          const ForwardReadView &view);
   std::optional<bool> get_forward_bit(uint64_t id) const;
   std::optional<bool> is_matched_by_forward_filter(uint64_t id) const;
 

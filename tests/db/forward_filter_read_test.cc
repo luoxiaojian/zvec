@@ -203,6 +203,11 @@ class ForwardFilterReadTest : public testing::TestWithParam<bool> {
     return ForwardReadView::Make(std::move(table));
   }
 
+  static arrow::Result<std::unique_ptr<stile::Predicate>> compile_forward(
+      const cp::Expression &bound, const ForwardReadView &view) {
+    return sqlengine::DocFilter::CompileForwardPredicate(bound, view);
+  }
+
   // The view's physical columns as a table (virtual columns excluded).
   static TablePtr view_table(const ForwardReadView &view) {
     std::vector<std::shared_ptr<arrow::ChunkedArray>> columns;
@@ -1602,24 +1607,56 @@ TEST_P(IpcForwardFilterReadTest, ViewLocatesIndependentEmptyAndSlicedChunks) {
   EXPECT_FALSE(empty->locate(0, 0).has_value());
 }
 
-TEST_P(IpcForwardFilterReadTest, ValidatesTypedReadsThroughNestedBuffers) {
-  // Shifting by one byte preserves the length needed for a valid Arrow
-  // Int32Array but its values cannot be read through an int32_t pointer.
-  std::shared_ptr<arrow::Buffer> bytes = arrow::AllocateBuffer(9).ValueOrDie();
-  std::memset(bytes->mutable_data(), 0, bytes->size());
-  auto values =
-      std::make_shared<arrow::Int32Array>(2, arrow::SliceBuffer(bytes, 1, 8));
+TEST_P(IpcForwardFilterReadTest, MisalignedBuffersFallBackToArrow) {
   arrow::Int32Builder builder;
   ASSERT_TRUE(builder.AppendValues({0, 1, 2}).ok());
   auto offsets = builder.Finish().ValueOrDie();
-  auto lists = arrow::ListArray::FromArrays(*offsets, *values).ValueOrDie();
-  auto view = make_owned_view(
-      arrow::Table::Make(arrow::schema({arrow::field("v", values->type()),
-                                        arrow::field("l", lists->type())}),
-                         arrow::ArrayVector{values, lists}));
-  ASSERT_NE(view, nullptr);
-  EXPECT_TRUE(view->column(0)->buffer_read_status().IsInvalid());
-  EXPECT_TRUE(view->column(1)->buffer_read_status().IsInvalid());
+  auto aligned = offsets->Slice(0, 2);
+  // NULLs let Arrow evaluate is_valid on the misaligned chunk without
+  // dereferencing its int32 values.
+  std::shared_ptr<arrow::Buffer> bytes = arrow::AllocateBuffer(9).ValueOrDie();
+  auto nulls = arrow::Buffer::FromString(std::string(1, '\0'));
+  auto misaligned = std::make_shared<arrow::Int32Array>(
+      2, arrow::SliceBuffer(bytes, 1, 8), nulls, 2);
+  auto lists = [&](const std::shared_ptr<arrow::Array> &values) {
+    return arrow::ListArray::FromArrays(*offsets, *values).ValueOrDie();
+  };
+
+  auto ids = std::make_shared<arrow::ChunkedArray>(
+      arrow::ArrayVector{aligned, aligned});
+  auto expression =
+      cp::and_(cp::equal(cp::field_ref("id"), cp::literal(int32_t{1})),
+               cp::is_valid(cp::field_ref("v")));
+  auto check = [&](arrow::ArrayVector chunks, bool expect_stile,
+                   const std::vector<bool> &expected) {
+    auto values = std::make_shared<arrow::ChunkedArray>(std::move(chunks));
+    auto schema = arrow::schema(
+        {arrow::field("id", ids->type()), arrow::field("v", values->type())});
+    auto view = make_owned_view(arrow::Table::Make(schema, {ids, values}));
+    ASSERT_NE(view, nullptr);
+    ASSERT_EQ(&view->column(0)->chunk_ends(), &view->column(1)->chunk_ends());
+    EXPECT_TRUE(view->column(0)->supports_typed_cpu_reads());
+    EXPECT_EQ(view->column(1)->supports_typed_cpu_reads(), expect_stile);
+    auto bound = expression.Bind(*schema).ValueOrDie();
+    auto compiled = compile_forward(bound, *view);
+    ASSERT_TRUE(compiled.ok()) << compiled.status().ToString();
+    ASSERT_EQ(*compiled != nullptr, expect_stile);
+    ASSERT_EQ(static_cast<int64_t>(expected.size()), view->num_rows());
+    for (int64_t row = 0; row < view->num_rows(); ++row) {
+      auto batch = view->read_row(row);
+      ASSERT_NE(batch, nullptr);
+      auto result = cp::ExecuteScalarExpression(bound, *batch).ValueOrDie();
+      EXPECT_EQ(result.scalar_as<arrow::BooleanScalar>().value, expected[row]);
+      if (*compiled) EXPECT_EQ((*compiled)->matches(row), expected[row]);
+    }
+  };
+
+  // Only the second chunk is misaligned. List offsets remain aligned even
+  // when the values buffer of their child is misaligned.
+  check({aligned, misaligned}, false, {false, true, false, false});
+  check({lists(aligned), lists(misaligned)}, false, {false, true, false, true});
+  check({aligned, aligned}, true, {false, true, false, true});
+  check({lists(aligned), lists(aligned)}, true, {false, true, false, true});
 }
 
 TEST_P(IpcForwardFilterReadTest, SharesBoundariesAndBucketsByLayout) {
