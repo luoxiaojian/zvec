@@ -16,7 +16,6 @@
 #include <memory>
 #include <arrow/compute/expression.h>
 #include <arrow/result.h>
-#include "functions.h"
 #include "table_binding.h"
 
 namespace zvec::row_interpreter {
@@ -31,8 +30,6 @@ enum class Truth : uint8_t { kFalse = 0, kTrue = 1, kNull = 2 };
 arrow::Status Initialize();
 
 struct CompileOptions {
-  // Application functions; null compiles Arrow's functions only.
-  const FunctionRegistry *functions = nullptr;
   // Deeper boolean trees return NotImplemented.
   int max_depth = 64;
   // Hard, per-compilation budgets. Exceeding one returns CapacityError.

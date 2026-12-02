@@ -29,7 +29,9 @@
 #include <gtest/gtest.h>
 #include <zvec/db/config.h>
 #include "db/common/file_helper.h"
+#include "db/sqlengine/common/util.h"
 #include "db/sqlengine/planner/doc_filter.h"
+#include "db/sqlengine/planner/ops/contain_op.h"
 #include "index/utils/utils.h"
 
 namespace zvec::test {
@@ -1092,6 +1094,46 @@ TEST_P(ForwardFilterReadTest, ArrowPredicateParityAndGlobalIdDeletes) {
   EXPECT_TRUE(negative->is_filtered(2));
   EXPECT_TRUE(negative->is_filtered(0));
   EXPECT_TRUE(negative->is_filtered(7));
+}
+
+TEST_P(IpcForwardFilterReadTest, ListContainmentFallsBackToArrow) {
+  static const auto registered = sqlengine::ContainOp::register_op();
+  ASSERT_TRUE(registered.ok()) << registered;
+  // Row 0 is NULL. The other rows contain {1}, {2}, {3}, or both set members.
+  ASSERT_NO_FATAL_FAILURE(create(4));
+  auto both = TestHelper::CreateDoc(4, *schema_);
+  both.set<std::vector<int32_t>>("items", {1, 2});
+  ASSERT_TRUE(segment_->insert(both).ok());
+  ASSERT_NO_FATAL_FAILURE(reopen_persisted());
+
+  arrow::Int32Builder builder;
+  ASSERT_TRUE(builder.AppendValues({1, 2}).ok());
+  auto members = builder.Finish();
+  ASSERT_TRUE(members.ok());
+  const auto positive =
+      cp::call("greater", {cp::field_ref("i32"), cp::literal(int32_t{0})});
+  for (const auto &name : {sqlengine::kContainAny, sqlengine::kContainAll}) {
+    const auto contain = cp::call(
+        name, {cp::field_ref("items")},
+        sqlengine::ContainOp::Options({*members, DataType::ARRAY_INT32}));
+    for (bool with_comparison : {false, true}) {
+      auto expression = with_comparison ? cp::and_(positive, contain) : contain;
+      SCOPED_TRACE(expression.ToString());
+      auto candidate = filter({"items", "i32"}, expression);
+      const auto status = candidate->compute_filter();
+      ASSERT_TRUE(status.ok()) << status.message();
+      ASSERT_TRUE(uses_view(*candidate));
+      EXPECT_FALSE(uses_row_interpreter(*candidate));
+      for (int row = 0; row < 5; ++row) {
+        const bool matches_list = row == 4 || (name == sqlengine::kContainAny &&
+                                               (row == 1 || row == 2));
+        const bool matches_comparison = row == 2 || row == 4;
+        EXPECT_EQ(candidate->is_filtered(row),
+                  !(matches_list && (!with_comparison || matches_comparison)))
+            << row;
+      }
+    }
+  }
 }
 
 TEST_P(ForwardFilterReadTest, ReprepareRejectsInvalidRootsAndRecovers) {

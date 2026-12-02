@@ -110,7 +110,7 @@ arrow::Status CheckKernel(const cp::Expression::Call &call) {
   const auto &known = KnownFunctions();
   const auto entry = known.named.find(call.function_name);
   if (entry == known.named.end())
-    return arrow::Status::OK();  // Compiler checks descriptors.
+    return arrow::Status::OK();  // The compiler declines unsupported functions.
   auto *expected = entry->second.get();
   auto unsupported = [&] {
     return arrow::Status::NotImplemented(
@@ -208,8 +208,7 @@ arrow::Status CompileChecks::check_tree(const cp::Expression &root) {
     }
   }
   // A soft decline in one subtree must not hide an over-budget literal or
-  // set in another. Describe each distinct application call once, charging
-  // repeated appearances of its set just like repeated built-in sets.
+  // set in another. Charge each occurrence, even for a repeated set.
   auto fallback = arrow::Status::OK();
   for (const auto &item : tree) {
     auto status = check_node(*item.expr);
@@ -240,13 +239,6 @@ arrow::Status CompileChecks::check_node(const cp::Expression &expr) {
             call->options.get()))
       ARROW_RETURN_NOT_OK(
           Charge(like->pattern.size(), &bytes_, "literal byte budget"));
-    if (options_.functions && call->arguments.size() == 1 &&
-        expr.type()->id() == arrow::Type::BOOL) {
-      const auto *describe =
-          options_.functions->find_list_membership(call->function_name);
-      if (describe && !KnownFunctions().named.count(call->function_name))
-        return check_membership(*call, *describe);
-    }
   } else if (const auto *literal = expr.literal()) {
     if (!literal->is_scalar())
       return arrow::Status::NotImplemented(
@@ -275,32 +267,6 @@ arrow::Status CompileChecks::check_node(const cp::Expression &expr) {
     if (options_.validate_full) ARROW_RETURN_NOT_OK(scalar.ValidateFull());
   }
   return arrow::Status::OK();
-}
-
-const ListMembership *CompileChecks::membership_for(
-    const cp::Expression::Call &call) const {
-  const auto found = memberships_.find(&call);
-  return found == memberships_.end() ? nullptr : &found->second;
-}
-
-arrow::Status CompileChecks::check_membership(
-    const cp::Expression::Call &call,
-    const FunctionRegistry::DescribeListMembership &describe) {
-  auto found = memberships_.find(&call);
-  if (found == memberships_.end()) {
-    auto membership = describe(call);
-    if (!membership.ok()) {
-      if (membership.status().IsNotImplemented())
-        memberships_.emplace(&call, ListMembership{});
-      return membership.status();
-    }
-    found =
-        memberships_.emplace(&call, std::move(membership).ValueOrDie()).first;
-  }
-  if (!found->second.values)
-    return arrow::Status::NotImplemented(
-        "row interpreter: unavailable membership description");
-  return charge_set(arrow::Datum(found->second.values));
 }
 
 arrow::Status CompileChecks::charge_set(const arrow::Datum &set) {
