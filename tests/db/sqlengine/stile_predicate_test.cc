@@ -37,6 +37,40 @@ using stile::Predicate;
 using stile::TableIndex;
 using stile::Truth;
 
+TEST(StileInitializationTest, ConcurrentArrowAndStileInitialization) {
+  std::promise<void> start;
+  auto initialize = [ready = start.get_future().share()](bool arrow_first) {
+    ready.wait();
+    if (arrow_first) {
+      ARROW_RETURN_NOT_OK(cp::Initialize());
+      return stile::Initialize();
+    }
+    ARROW_RETURN_NOT_OK(stile::Initialize());
+    return cp::Initialize();
+  };
+  auto arrow_first = std::async(std::launch::async, initialize, true);
+  auto stile_first = std::async(std::launch::async, initialize, false);
+  start.set_value();
+  ASSERT_OK(arrow_first.get());
+  ASSERT_OK(stile_first.get());
+
+  auto field = arrow::field("row", arrow::uint64());
+  auto schema = arrow::schema({field});
+  ASSERT_OK_AND_ASSIGN(auto rows,
+                       stile::ColumnIndex::MakeRowNumberChecked(field, 2));
+  ASSERT_OK_AND_ASSIGN(auto table, TableIndex::Make(schema, 2, {rows}));
+  auto expr = cp::equal(cp::field_ref("row"), cp::literal(uint64_t{1}));
+  ASSERT_OK_AND_ASSIGN(auto bound, expr.Bind(*schema));
+  ASSERT_OK_AND_ASSIGN(auto predicate, Predicate::Compile(bound, table));
+  for (uint64_t row : {0u, 1u}) {
+    ASSERT_OK_AND_ASSIGN(auto result,
+                         cp::ExecuteScalarExpression(
+                             bound, cp::ExecBatch({arrow::Datum(row)}, 1)));
+    EXPECT_EQ(result.scalar_as<arrow::BooleanScalar>().value, row == 1);
+    EXPECT_EQ(predicate->matches(row), row == 1);
+  }
+}
+
 void expect_batch_parity(const Predicate &predicate,
                          const std::vector<Truth> &expected) {
   predicate.evaluate_many(nullptr, 0, nullptr);

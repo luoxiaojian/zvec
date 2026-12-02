@@ -24,9 +24,10 @@ namespace zvec::stile {
 // SQL three-valued truth.
 enum class Truth : uint8_t { kFalse = 0, kTrue = 1, kNull = 2 };
 
-// Register Arrow compute and prepare its built-ins. Call before binding raw
-// Arrow expressions, replacing global built-ins or starting independent Arrow
-// LIKE workers. Compile also calls this automatically.
+// Ensure Arrow compute is initialized and prepare Stile's built-in snapshot.
+// Repeated and concurrent calls are safe. Call before binding raw expressions,
+// replacing global built-ins or starting independent Arrow LIKE workers.
+// Compile also calls this automatically.
 arrow::Status Initialize();
 
 struct CompileOptions {
