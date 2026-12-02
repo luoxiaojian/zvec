@@ -24,13 +24,13 @@
 namespace zvec::sqlengine {
 namespace {
 
-arrow::Result<stile::ColumnIndex::Ptr> BindForwardColumn(
+arrow::Result<row_interpreter::ColumnBinding::Ptr> BindForwardColumn(
     const ForwardColumn::Ptr &column) {
   if (column->layout() == ForwardColumn::Layout::kRowId) {
-    return stile::ColumnIndex::MakeRowNumberChecked(column->field(),
-                                                    column->length());
+    return row_interpreter::ColumnBinding::MakeRowNumberChecked(
+        column->field(), column->length());
   }
-  stile::ColumnIndex::BorrowedLayout layout;
+  row_interpreter::ColumnBinding::BorrowedLayout layout;
   layout.owner = column;
   layout.arrays = &column->arrays();
   layout.ends = &column->chunk_ends();
@@ -41,32 +41,33 @@ arrow::Result<stile::ColumnIndex::Ptr> BindForwardColumn(
     layout.read_span = [](const void *owner, size_t chunk) {
       const auto &span =
           static_cast<const ForwardColumn *>(owner)->spans()[chunk];
-      return stile::ColumnIndex::Span{span.validity, span.values, span.offsets,
-                                      span.offset, span.length};
+      return row_interpreter::ColumnBinding::Span{
+          span.validity, span.values, span.offsets, span.offset, span.length};
     };
   }
-  return stile::ColumnIndex::Bind(column->field(), column->data(),
-                                  std::move(layout));
+  return row_interpreter::ColumnBinding::Bind(column->field(), column->data(),
+                                              std::move(layout));
 }
 
 }  // namespace
 
-arrow::Result<std::unique_ptr<stile::Predicate>>
-DocFilter::CompileForwardPredicate(const arrow::compute::Expression &bound,
-                                   const ForwardReadView &view) try {
-  std::vector<stile::ColumnIndex::Ptr> columns;
+arrow::Result<std::unique_ptr<row_interpreter::CompiledPredicate>>
+DocFilter::TryCompileRowPredicate(const arrow::compute::Expression &bound,
+                                  const ForwardReadView &view) try {
+  std::vector<row_interpreter::ColumnBinding::Ptr> columns;
   columns.reserve(view.num_columns());
   for (int i = 0; i < view.num_columns(); ++i) {
     const auto &column = view.column(i);
     if (!column->supports_typed_cpu_reads()) return nullptr;
-    ARROW_ASSIGN_OR_RAISE(auto index, BindForwardColumn(column));
-    columns.push_back(std::move(index));
+    ARROW_ASSIGN_OR_RAISE(auto binding, BindForwardColumn(column));
+    columns.push_back(std::move(binding));
   }
-  ARROW_ASSIGN_OR_RAISE(auto table,
-                        stile::TableIndex::Make(view.schema(), view.num_rows(),
-                                                std::move(columns)));
-  auto predicate = stile::Predicate::Compile(bound, std::move(table));
-  // Stile's compilation budgets bound this optimization. Larger queries
+  ARROW_ASSIGN_OR_RAISE(
+      auto table, row_interpreter::TableBinding::Make(
+                      view.schema(), view.num_rows(), std::move(columns)));
+  auto predicate =
+      row_interpreter::CompiledPredicate::Compile(bound, std::move(table));
+  // The row interpreter has a fixed compilation budget. Larger queries
   // can still be evaluated by the existing Arrow path.
   if (predicate.status().IsNotImplemented() ||
       predicate.status().IsCapacityError()) {
@@ -74,12 +75,12 @@ DocFilter::CompileForwardPredicate(const arrow::compute::Expression &bound,
   }
   return predicate;
 } catch (const std::bad_alloc &) {
-  return arrow::Status::OutOfMemory("Prepare Stile forward predicate");
+  return arrow::Status::OutOfMemory("Preparing the interpreted row predicate");
 }
 
 Status DocFilter::compute_filter() {
   forward_prepared_ = false;
-  stile_predicate_.reset();
+  interpreted_predicate_.reset();
   forward_view_.reset();
   forward_rows_ = 0;
   sealed_deletion_.reset();
@@ -145,18 +146,19 @@ Status DocFilter::compute_filter() {
       return Status::InternalError("Forward filter expression is not boolean");
     }
     if (forward_view_) {
-      auto compiled = CompileForwardPredicate(bound, *forward_view_);
+      auto compiled = TryCompileRowPredicate(bound, *forward_view_);
       if (!compiled.ok()) {
         return Status::InternalError("Compile forward filter failed: ",
                                      compiled.status().ToString());
       }
-      stile_predicate_ = compiled.MoveValueUnsafe();
+      interpreted_predicate_ = compiled.MoveValueUnsafe();
     }
     *forward_filter_expr_ = std::move(bound);
     forward_prepared_ = true;
     // Record the backend once during preparation, outside the candidate loop.
     LOG_DEBUG("Forward filter evaluator: segment[%d] backend[%s]",
-              segment_->id(), stile_predicate_ ? "stile" : "arrow");
+              segment_->id(),
+              interpreted_predicate_ ? "row_interpreter" : "arrow");
   } else if (with_deletion) {
     // Without a forward predicate the capture is only an optimization: on
     // any failure keep the segment's filter, which gives the same results.
@@ -247,8 +249,8 @@ std::optional<std::vector<uint64_t>> DocFilter::get_bf_by_keys_and_update(
 }
 
 std::optional<bool> DocFilter::is_matched_by_forward_filter(uint64_t id) const {
-  if (stile_predicate_) {
-    return stile_predicate_->matches(static_cast<int64_t>(id));
+  if (interpreted_predicate_) {
+    return interpreted_predicate_->matches(static_cast<int64_t>(id));
   }
   ExecBatchPtr exec_batch;
   if (forward_view_) {

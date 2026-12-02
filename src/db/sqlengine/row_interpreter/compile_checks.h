@@ -6,7 +6,7 @@
 #include <unordered_map>
 #include "predicate.h"
 
-namespace zvec::stile::internal {
+namespace zvec::row_interpreter::internal {
 
 class CompileChecks {
  public:
@@ -31,4 +31,4 @@ class CompileChecks {
   std::unordered_map<const arrow::compute::Expression::Call *, ListMembership>
       memberships_;
 };
-}  // namespace zvec::stile::internal
+}  // namespace zvec::row_interpreter::internal

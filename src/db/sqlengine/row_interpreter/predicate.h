@@ -7,7 +7,7 @@
     (defined(__FINITE_MATH_ONLY__) && __FINITE_MATH_ONLY__) || \
     defined(__NO_SIGNED_ZEROS__) || defined(_M_FP_FAST)
 #error \
-    "Stile requires IEEE floating-point semantics. Disable fast-math and finite-only modes."
+    "The row interpreter requires IEEE floating-point semantics. Disable fast-math and finite-only modes."
 #endif
 
 #include <cassert>
@@ -17,17 +17,17 @@
 #include <arrow/compute/expression.h>
 #include <arrow/result.h>
 #include "functions.h"
-#include "table_index.h"
+#include "table_binding.h"
 
-namespace zvec::stile {
+namespace zvec::row_interpreter {
 
 // SQL three-valued truth.
 enum class Truth : uint8_t { kFalse = 0, kTrue = 1, kNull = 2 };
 
-// Ensure Arrow compute is initialized and prepare Stile's built-in snapshot.
-// Repeated and concurrent calls are safe. Call before binding raw expressions,
-// replacing global built-ins or starting independent Arrow LIKE workers.
-// Compile also calls this automatically.
+// Initialize Arrow Compute and capture the built-ins used by the row
+// interpreter. Repeated and concurrent calls are safe. Call before binding raw
+// expressions, replacing global built-ins or starting independent Arrow LIKE
+// workers. Compile also calls this automatically.
 arrow::Status Initialize();
 
 struct CompileOptions {
@@ -56,7 +56,7 @@ struct Row {
   int64_t local;  // row within `chunk` when resolved
 };
 
-inline Row LocateRow(int64_t id, const ColumnIndex *layout) {
+inline Row LocateRow(int64_t id, const ColumnBinding *layout) {
   Row row{id, Row::kUnresolved, 0};
   if (layout) row.chunk = layout->locate(id, &row.local);
   return row;
@@ -95,18 +95,19 @@ class Node {
 // Results use the same three-valued semantics as Arrow's
 // ExecuteScalarExpression. Compile() returns NotImplemented for expressions,
 // types or layouts outside its supported subset, including inputs on which
-// Arrow can fail. A Predicate is immutable and safe to evaluate concurrently.
-class Predicate final {
+// Arrow can fail. A CompiledPredicate is immutable and safe to evaluate
+// concurrently.
+class CompiledPredicate final {
  public:
   // `bound` must be bound to `table->schema()`. Hard limits return
   // CapacityError. Allocation failure returns OutOfMemory when Arrow can
   // allocate the status. Sustained heap exhaustion can throw std::bad_alloc.
   // The expression and its options must stay immutable during compilation.
-  static arrow::Result<std::unique_ptr<Predicate>> Compile(
-      const arrow::compute::Expression &bound, TableIndex::Ptr table,
+  static arrow::Result<std::unique_ptr<CompiledPredicate>> Compile(
+      const arrow::compute::Expression &bound, TableBinding::Ptr table,
       const CompileOptions &options = {});
 
-  ~Predicate();
+  ~CompiledPredicate();
 
   // Three-valued result; `row` must be in [0, num_rows()).
   Truth evaluate(int64_t row) const {
@@ -134,7 +135,7 @@ class Predicate final {
   int64_t num_rows() const {
     return num_rows_;
   }
-  const TableIndex::Ptr &table() const {
+  const TableBinding::Ptr &table() const {
     return table_;
   }
   // Whether rows are located once for all columns (for diagnostics).
@@ -143,8 +144,8 @@ class Predicate final {
   }
 
  private:
-  Predicate(TableIndex::Ptr table, std::unique_ptr<detail::Node> root,
-            const ColumnIndex *layout);
+  CompiledPredicate(TableBinding::Ptr table, std::unique_ptr<detail::Node> root,
+                    const ColumnBinding *layout);
 
   detail::Row locate(int64_t row) const {
     return detail::LocateRow(row, layout_);
@@ -154,10 +155,10 @@ class Predicate final {
   void eval_block(const int64_t *rows, size_t count, bool checked,
                   detail::Tf *out) const;
 
-  TableIndex::Ptr table_;  // owns every buffer the nodes read
+  TableBinding::Ptr table_;  // owns every buffer the nodes read
   std::unique_ptr<detail::Node> root_;
-  const ColumnIndex *layout_;
+  const ColumnBinding *layout_;
   int64_t num_rows_;
 };
 
-}  // namespace zvec::stile
+}  // namespace zvec::row_interpreter

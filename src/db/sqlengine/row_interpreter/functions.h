@@ -12,7 +12,7 @@
 #include <arrow/result.h>
 #include <arrow/status.h>
 
-namespace zvec::stile {
+namespace zvec::row_interpreter {
 
 // Does a list contain any (or all) of a set of values?
 //
@@ -34,9 +34,9 @@ struct ListMembership {
 
 // Maps application-defined Arrow functions onto built-in evaluators.
 //
-// A Predicate only compiles functions it knows. Applications that register
-// their own Arrow compute functions describe them here so the same calls
-// evaluate per row. Not thread-safe while being modified; read-only use
+// A CompiledPredicate only compiles functions it knows. Applications that
+// register their own Arrow compute functions describe them here so the same
+// calls evaluate per row. Not thread-safe while being modified; read-only use
 // from many threads is safe.
 class FunctionRegistry {
  public:
@@ -55,4 +55,4 @@ class FunctionRegistry {
   std::unordered_map<std::string, DescribeListMembership> list_membership_;
 };
 
-}  // namespace zvec::stile
+}  // namespace zvec::row_interpreter

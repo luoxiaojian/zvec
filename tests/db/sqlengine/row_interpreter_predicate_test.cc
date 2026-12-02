@@ -27,41 +27,44 @@
 #include <arrow/compute/api.h>
 #include <arrow/testing/gtest_util.h>
 #include <gtest/gtest.h>
-#include "db/sqlengine/stile/predicate.h"
-#include "db/sqlengine/stile/value_index.h"
+#include "db/sqlengine/row_interpreter/predicate.h"
+#include "db/sqlengine/row_interpreter/value_index.h"
 
 namespace zvec::test {
 namespace {
 namespace cp = arrow::compute;
-using stile::Predicate;
-using stile::TableIndex;
-using stile::Truth;
+using row_interpreter::CompiledPredicate;
+using row_interpreter::TableBinding;
+using row_interpreter::Truth;
 
-TEST(StileInitializationTest, ConcurrentArrowAndStileInitialization) {
+TEST(RowInterpreterInitializationTest,
+     ConcurrentArrowAndInterpreterInitialization) {
   std::promise<void> start;
   auto initialize = [ready = start.get_future().share()](bool arrow_first) {
     ready.wait();
     if (arrow_first) {
       ARROW_RETURN_NOT_OK(cp::Initialize());
-      return stile::Initialize();
+      return row_interpreter::Initialize();
     }
-    ARROW_RETURN_NOT_OK(stile::Initialize());
+    ARROW_RETURN_NOT_OK(row_interpreter::Initialize());
     return cp::Initialize();
   };
   auto arrow_first = std::async(std::launch::async, initialize, true);
-  auto stile_first = std::async(std::launch::async, initialize, false);
+  auto interpreter_first = std::async(std::launch::async, initialize, false);
   start.set_value();
   ASSERT_OK(arrow_first.get());
-  ASSERT_OK(stile_first.get());
+  ASSERT_OK(interpreter_first.get());
 
   auto field = arrow::field("row", arrow::uint64());
   auto schema = arrow::schema({field});
-  ASSERT_OK_AND_ASSIGN(auto rows,
-                       stile::ColumnIndex::MakeRowNumberChecked(field, 2));
-  ASSERT_OK_AND_ASSIGN(auto table, TableIndex::Make(schema, 2, {rows}));
+  ASSERT_OK_AND_ASSIGN(
+      auto rows,
+      row_interpreter::ColumnBinding::MakeRowNumberChecked(field, 2));
+  ASSERT_OK_AND_ASSIGN(auto table, TableBinding::Make(schema, 2, {rows}));
   auto expr = cp::equal(cp::field_ref("row"), cp::literal(uint64_t{1}));
   ASSERT_OK_AND_ASSIGN(auto bound, expr.Bind(*schema));
-  ASSERT_OK_AND_ASSIGN(auto predicate, Predicate::Compile(bound, table));
+  ASSERT_OK_AND_ASSIGN(auto predicate,
+                       CompiledPredicate::Compile(bound, table));
   for (uint64_t row : {0u, 1u}) {
     ASSERT_OK_AND_ASSIGN(auto result,
                          cp::ExecuteScalarExpression(
@@ -71,7 +74,7 @@ TEST(StileInitializationTest, ConcurrentArrowAndStileInitialization) {
   }
 }
 
-void expect_batch_parity(const Predicate &predicate,
+void expect_batch_parity(const CompiledPredicate &predicate,
                          const std::vector<Truth> &expected) {
   predicate.evaluate_many(nullptr, 0, nullptr);
   EXPECT_EQ(predicate.match_many(nullptr, 0, nullptr), 0u);
@@ -119,10 +122,10 @@ void expect_batch_parity(const Predicate &predicate,
   check_matches(rows.size());
 }
 
-class StilePredicateTest : public testing::Test {
+class RowInterpreterPredicateTest : public testing::Test {
  protected:
   void SetUp() override {
-    ASSERT_TRUE(stile::Initialize().ok());
+    ASSERT_TRUE(row_interpreter::Initialize().ok());
     arrow::Int32Builder integers;
     arrow::DoubleBuilder doubles;
     arrow::StringBuilder strings;
@@ -166,13 +169,13 @@ class StilePredicateTest : public testing::Test {
   }
 
   void expect_parity(const cp::Expression &expression,
-                     const stile::CompileOptions &options = {}) {
+                     const row_interpreter::CompileOptions &options = {}) {
     SCOPED_TRACE(expression.ToString());
-    auto index = TableIndex::Make(table_, true);
-    ASSERT_TRUE(index.ok()) << index.status().ToString();
+    auto binding = TableBinding::Make(table_, true);
+    ASSERT_TRUE(binding.ok()) << binding.status().ToString();
     auto bound = expression.Bind(*table_->schema());
     ASSERT_TRUE(bound.ok()) << bound.status().ToString();
-    auto compiled = Predicate::Compile(*bound, *index, options);
+    auto compiled = CompiledPredicate::Compile(*bound, *binding, options);
     ASSERT_TRUE(compiled.ok()) << compiled.status().ToString();
     std::vector<Truth> arrow_results;
     for (int64_t row = 0; row < table_->num_rows(); ++row) {
@@ -222,12 +225,13 @@ class StilePredicateTest : public testing::Test {
   std::shared_ptr<arrow::Table> table_;
 };
 
-TEST_F(StilePredicateTest, EmptyTableRejectsEveryCandidate) {
+TEST_F(RowInterpreterPredicateTest, EmptyTableRejectsEveryCandidate) {
   table_ = table_->Slice(0, 0);
   expect_parity(cp::literal(true));
 }
 
-TEST_F(StilePredicateTest, LocatesRowsInRegularAndIrregularSlicedChunks) {
+TEST_F(RowInterpreterPredicateTest,
+       LocatesRowsInRegularAndIrregularSlicedChunks) {
   struct Layout {
     int stride;
     std::vector<int> lengths;
@@ -256,8 +260,8 @@ TEST_F(StilePredicateTest, LocatesRowsInRegularAndIrregularSlicedChunks) {
     auto chunks = std::make_shared<arrow::ChunkedArray>(std::move(slices));
     table_ = arrow::Table::Make(
         arrow::schema({arrow::field("v", data->type())}), {chunks});
-    ASSERT_OK_AND_ASSIGN(auto index, TableIndex::Make(table_, true));
-    const auto &column = *index->column(0);
+    ASSERT_OK_AND_ASSIGN(auto binding, TableBinding::Make(table_, true));
+    const auto &column = *binding->column(0);
     ASSERT_EQ(column.stride(), layout.stride);
     int row = 0;
     for (size_t chunk = 0; chunk < layout.lengths.size(); ++chunk) {
@@ -273,14 +277,15 @@ TEST_F(StilePredicateTest, LocatesRowsInRegularAndIrregularSlicedChunks) {
   }
 }
 
-TEST_F(StilePredicateTest, LiteralOnLeftAndFusedRangeEndpointsMatchArrow) {
+TEST_F(RowInterpreterPredicateTest,
+       LiteralOnLeftAndFusedRangeEndpointsMatchArrow) {
   const auto field = cp::field_ref("i");
   for (const auto *op : {"equal", "not_equal", "less", "less_equal", "greater",
                          "greater_equal"}) {
     ASSERT_NO_FATAL_FAILURE(
         expect_parity(cp::call(op, {cp::literal(int32_t{1}), field})));
   }
-  stile::CompileOptions unfused;
+  row_interpreter::CompileOptions unfused;
   unfused.max_fusion_pairs = 0;
   for (const auto *lower : {"less", "less_equal"}) {
     for (const auto *upper : {"greater", "greater_equal"}) {
@@ -295,7 +300,7 @@ TEST_F(StilePredicateTest, LiteralOnLeftAndFusedRangeEndpointsMatchArrow) {
   }
 }
 
-TEST_F(StilePredicateTest, DenseSparseAndEmptyIntegerSetsMatchArrow) {
+TEST_F(RowInterpreterPredicateTest, DenseSparseAndEmptyIntegerSetsMatchArrow) {
   arrow::Int32Builder numbers;
   ASSERT_OK(numbers.AppendValues({-1, 0, 1, 62, 63, 64, 65, 66, 126, 127, 128,
                                   std::numeric_limits<int32_t>::max()}));
@@ -313,7 +318,7 @@ TEST_F(StilePredicateTest, DenseSparseAndEmptyIntegerSetsMatchArrow) {
   ASSERT_NO_FATAL_FAILURE(expect_set_parity(input, sparse));
 }
 
-TEST_F(StilePredicateTest, CollidingIntegerSetsRespectProbeBudget) {
+TEST_F(RowInterpreterPredicateTest, CollidingIntegerSetsRespectProbeBudget) {
   // The multiplicative hash inverse produces valid uint64 keys in one bucket.
   constexpr uint64_t inverse = UINT64_C(0xf1de83e19937733d);
   static_assert(inverse * UINT64_C(0x9e3779b97f4a7c15) == 1);
@@ -327,22 +332,23 @@ TEST_F(StilePredicateTest, CollidingIntegerSetsRespectProbeBudget) {
   ASSERT_OK_AND_ASSIGN(auto input, builder.Finish());
   ASSERT_NO_FATAL_FAILURE(expect_set_parity(input, values->Slice(0, 64)));
 
-  ASSERT_OK_AND_ASSIGN(auto index, TableIndex::Make(table_));
+  ASSERT_OK_AND_ASSIGN(auto binding, TableBinding::Make(table_));
   const auto expression =
       cp::call("is_in", {cp::field_ref("v")}, cp::SetLookupOptions(values));
   ASSERT_OK_AND_ASSIGN(auto bound, expression.Bind(*table_->schema()));
-  const auto compiled = Predicate::Compile(bound, index);
+  const auto compiled = CompiledPredicate::Compile(bound, binding);
   ASSERT_TRUE(compiled.status().IsCapacityError())
       << compiled.status().ToString();
   EXPECT_NE(compiled.status().message().find("probe"), std::string::npos);
 }
 
-TEST(StileKeyIndexTest, CollisionLimitPreservesHitsDuplicatesAndWraparound) {
+TEST(RowInterpreterKeyIndexTest,
+     CollisionLimitPreservesHitsDuplicatesAndWraparound) {
   constexpr uint64_t inverse = UINT64_C(0xf1de83e19937733d);
   // Capacity for 128 keys allocates 512 buckets. Starting at the last bucket
   // must handle wraparound correctly.
   for (uint64_t home : {uint64_t{0}, uint64_t{511}}) {
-    stile::internal::KeyIndex index(128);
+    row_interpreter::internal::KeyIndex index(128);
     const uint64_t base = home << 55;
     for (uint64_t i = 0; i < 64; ++i)
       EXPECT_EQ(index.insert((base + i) * inverse), static_cast<int32_t>(i));
@@ -358,9 +364,10 @@ TEST(StileKeyIndexTest, CollisionLimitPreservesHitsDuplicatesAndWraparound) {
   }
 }
 
-TEST(StileKeyIndexTest, LongContiguousClusterPreservesDistinctHomeBuckets) {
+TEST(RowInterpreterKeyIndexTest,
+     LongContiguousClusterPreservesDistinctHomeBuckets) {
   constexpr uint64_t inverse = UINT64_C(0xf1de83e19937733d);
-  stile::internal::KeyIndex index(128);
+  row_interpreter::internal::KeyIndex index(128);
   std::vector<uint64_t> keys;
   // Occupy 127 consecutive buckets, but keep each key within 63 slots of
   // its own home bucket.
@@ -380,7 +387,8 @@ TEST(StileKeyIndexTest, LongContiguousClusterPreservesDistinctHomeBuckets) {
   EXPECT_FALSE(index.contains(2 * inverse));
 }
 
-TEST_F(StilePredicateTest, StringSetsPreserveEmbeddedNulAndEmptyValues) {
+TEST_F(RowInterpreterPredicateTest,
+       StringSetsPreserveEmbeddedNulAndEmptyValues) {
   const std::string embedded("a\0b", 3);
   arrow::StringBuilder words;
   ASSERT_OK(words.AppendValues({"", "a", embedded, "ab", "last"}));
@@ -392,7 +400,7 @@ TEST_F(StilePredicateTest, StringSetsPreserveEmbeddedNulAndEmptyValues) {
   ASSERT_NO_FATAL_FAILURE(expect_set_parity(input, members));
 }
 
-TEST_F(StilePredicateTest, SeededThreeValuedDifferential) {
+TEST_F(RowInterpreterPredicateTest, SeededThreeValuedDifferential) {
   const std::vector<cp::Expression> leaves{
       cp::field_ref("b"),
       cp::is_null(cp::field_ref("i")),
@@ -421,12 +429,12 @@ TEST_F(StilePredicateTest, SeededThreeValuedDifferential) {
                 {cp::field_ref("i"), cp::literal(int32_t{-10})}),
        cp::call("less", {cp::field_ref("i"), cp::literal(int32_t{10})})});
   ASSERT_NO_FATAL_FAILURE(expect_parity(range));
-  stile::CompileOptions unfused;
+  row_interpreter::CompileOptions unfused;
   unfused.max_fusion_pairs = 0;
   ASSERT_NO_FATAL_FAILURE(expect_parity(range, unfused));
 }
 
-TEST_F(StilePredicateTest, NanSignedZeroAndSetNullModes) {
+TEST_F(RowInterpreterPredicateTest, NanSignedZeroAndSetNullModes) {
   const uint64_t payload = UINT64_C(0x7ff8000000000042);
   double nan_payload;
   std::memcpy(&nan_payload, &payload, sizeof(payload));
@@ -470,7 +478,7 @@ TEST_F(StilePredicateTest, NanSignedZeroAndSetNullModes) {
   }
 }
 
-TEST_F(StilePredicateTest, LosslessCastsAndStringPatterns) {
+TEST_F(RowInterpreterPredicateTest, LosslessCastsAndStringPatterns) {
   for (auto type : {arrow::int64(), arrow::float64()}) {
     auto cast =
         cp::call("cast", {cp::field_ref("i")}, cp::CastOptions::Safe(type));
@@ -482,8 +490,8 @@ TEST_F(StilePredicateTest, LosslessCastsAndStringPatterns) {
         expect_parity(cp::call("match_like", {cp::field_ref("s")},
                                cp::MatchSubstringOptions(pattern))));
   }
-  auto index = TableIndex::Make(table_);
-  ASSERT_TRUE(index.ok());
+  auto binding = TableBinding::Make(table_);
+  ASSERT_TRUE(binding.ok());
   for (const auto &expression :
        {cp::call("less", {cp::call("cast", {cp::field_ref("i")},
                                    cp::CastOptions::Safe(arrow::float32())),
@@ -495,11 +503,14 @@ TEST_F(StilePredicateTest, LosslessCastsAndStringPatterns) {
         cp::call("is_finite", {cp::field_ref("d")})}) {
     auto bound = expression.Bind(*table_->schema());
     ASSERT_TRUE(bound.ok());
-    EXPECT_TRUE(Predicate::Compile(*bound, *index).status().IsNotImplemented());
+    EXPECT_TRUE(CompiledPredicate::Compile(*bound, *binding)
+                    .status()
+                    .IsNotImplemented());
   }
 }
 
-TEST_F(StilePredicateTest, CastsRespectUnsignedAndFloatingPointLimits) {
+TEST_F(RowInterpreterPredicateTest,
+       CastsRespectUnsignedAndFloatingPointLimits) {
   arrow::UInt32Builder values;
   ASSERT_OK(values.AppendValues(
       {0, 1u << 24, (1u << 24) + 1, std::numeric_limits<uint32_t>::max()}));
@@ -515,17 +526,18 @@ TEST_F(StilePredicateTest, CastsRespectUnsignedAndFloatingPointLimits) {
       cp::greater(cast(arrow::int64()), cp::literal(int64_t{2147483647}))));
   ASSERT_NO_FATAL_FAILURE(expect_parity(
       cp::greater(cast(arrow::float64()), cp::literal(16777216.0))));
-  ASSERT_OK_AND_ASSIGN(auto index, TableIndex::Make(table_));
+  ASSERT_OK_AND_ASSIGN(auto binding, TableBinding::Make(table_));
   for (const auto &expr :
        {cp::greater(cast(arrow::int32()), cp::literal(int32_t{0})),
         cp::greater(cast(arrow::float32()), cp::literal(16777216.0f))}) {
     ASSERT_OK_AND_ASSIGN(auto bound, expr.Bind(*table_->schema()));
-    EXPECT_TRUE(Predicate::Compile(bound, index).status().IsNotImplemented())
+    EXPECT_TRUE(
+        CompiledPredicate::Compile(bound, binding).status().IsNotImplemented())
         << expr.ToString();
   }
 }
 
-TEST_F(StilePredicateTest, Utf8LikeFastPathsAndEscapes) {
+TEST_F(RowInterpreterPredicateTest, Utf8LikeFastPathsAndEscapes) {
   const std::string cjk = "\xe4\xb8\xad";
   const std::string emoji = "\xf0\x9f\x8c\x8d";
   arrow::StringBuilder text;
@@ -543,19 +555,22 @@ TEST_F(StilePredicateTest, Utf8LikeFastPathsAndEscapes) {
           expect_parity(cp::call("match_like", {cp::field_ref("s")},
                                  cp::MatchSubstringOptions(pattern))));
     }
-    ASSERT_OK_AND_ASSIGN(auto index, TableIndex::Make(table_));
+    ASSERT_OK_AND_ASSIGN(auto binding, TableBinding::Make(table_));
     for (const auto &options : {cp::MatchSubstringOptions(R"(ab\%)"),
                                 cp::MatchSubstringOptions("a_c"),
                                 cp::MatchSubstringOptions("x%", true)}) {
       auto expr = cp::call("match_like", {cp::field_ref("s")}, options);
       ASSERT_OK_AND_ASSIGN(auto bound, expr.Bind(*table_->schema()));
-      EXPECT_TRUE(Predicate::Compile(bound, index).status().IsNotImplemented())
+      EXPECT_TRUE(CompiledPredicate::Compile(bound, binding)
+                      .status()
+                      .IsNotImplemented())
           << expr.ToString();
     }
   }
 }
 
-TEST_F(StilePredicateTest, LongLikeSubstringsFallBackButAnchorsStaySupported) {
+TEST_F(RowInterpreterPredicateTest,
+       LongLikeSubstringsFallBackButAnchorsStaySupported) {
   // Bound substring search by byte length. Cover the limit, repeated prefixes,
   // embedded NULs, and multibyte UTF-8.
   const std::string cjk = "\xe4\xb8\xad";
@@ -592,9 +607,9 @@ TEST_F(StilePredicateTest, LongLikeSubstringsFallBackButAnchorsStaySupported) {
         ASSERT_NO_FATAL_FAILURE(expect_parity(expression));
         continue;
       }
-      ASSERT_OK_AND_ASSIGN(auto index, TableIndex::Make(table_));
+      ASSERT_OK_AND_ASSIGN(auto binding, TableBinding::Make(table_));
       ASSERT_OK_AND_ASSIGN(auto bound, expression.Bind(*table_->schema()));
-      auto compiled = Predicate::Compile(bound, index);
+      auto compiled = CompiledPredicate::Compile(bound, binding);
       EXPECT_TRUE(compiled.status().IsNotImplemented())
           << compiled.status().ToString();
       ASSERT_OK_AND_ASSIGN(
@@ -610,35 +625,41 @@ TEST_F(StilePredicateTest, LongLikeSubstringsFallBackButAnchorsStaySupported) {
   }
 }
 
-TEST_F(StilePredicateTest, BudgetErrorsRemainDistinctFromInvalidInput) {
-  auto index = TableIndex::Make(table_);
-  ASSERT_TRUE(index.ok());
+TEST_F(RowInterpreterPredicateTest,
+       BudgetErrorsRemainDistinctFromInvalidInput) {
+  auto binding = TableBinding::Make(table_);
+  ASSERT_TRUE(binding.ok());
   auto expression = cp::call(
       "and_kleene",
       {cp::call("less", {cp::field_ref("i"), cp::literal(int32_t{10})}),
        cp::is_valid(cp::field_ref("i"))});
   auto bound = expression.Bind(*table_->schema());
   ASSERT_TRUE(bound.ok());
-  stile::CompileOptions options;
+  row_interpreter::CompileOptions options;
   options.max_nodes = 1;
-  EXPECT_TRUE(
-      Predicate::Compile(*bound, *index, options).status().IsCapacityError());
+  EXPECT_TRUE(CompiledPredicate::Compile(*bound, *binding, options)
+                  .status()
+                  .IsCapacityError());
   options = {};
   options.max_operands = 1;
-  EXPECT_TRUE(
-      Predicate::Compile(*bound, *index, options).status().IsCapacityError());
-  EXPECT_TRUE(Predicate::Compile(*bound, nullptr).status().IsInvalid());
+  EXPECT_TRUE(CompiledPredicate::Compile(*bound, *binding, options)
+                  .status()
+                  .IsCapacityError());
+  EXPECT_TRUE(CompiledPredicate::Compile(*bound, nullptr).status().IsInvalid());
   auto non_boolean = cp::field_ref("i").Bind(*table_->schema());
   ASSERT_TRUE(non_boolean.ok());
-  EXPECT_TRUE(
-      Predicate::Compile(*non_boolean, *index).status().IsNotImplemented());
+  EXPECT_TRUE(CompiledPredicate::Compile(*non_boolean, *binding)
+                  .status()
+                  .IsNotImplemented());
   options = {};
   options.max_depth = -1;
-  EXPECT_TRUE(Predicate::Compile(*bound, *index, options).status().IsInvalid());
-  EXPECT_TRUE(Predicate::Compile(*bound, *index).ok());
+  EXPECT_TRUE(CompiledPredicate::Compile(*bound, *binding, options)
+                  .status()
+                  .IsInvalid());
+  EXPECT_TRUE(CompiledPredicate::Compile(*bound, *binding).ok());
 }
 
-TEST_F(StilePredicateTest, SetAndLiteralBudgetsAreCumulative) {
+TEST_F(RowInterpreterPredicateTest, SetAndLiteralBudgetsAreCumulative) {
   arrow::Int32Builder builder;
   ASSERT_OK(builder.AppendValues({1, 1, 2}));
   ASSERT_OK_AND_ASSIGN(auto members, builder.Finish());
@@ -648,50 +669,53 @@ TEST_F(StilePredicateTest, SetAndLiteralBudgetsAreCumulative) {
       cp::call("is_in", {cp::field_ref("i")}, cp::SetLookupOptions(chunks));
   const auto like = cp::call("match_like", {cp::field_ref("s")},
                              cp::MatchSubstringOptions("a%"));
-  ASSERT_OK_AND_ASSIGN(auto index, TableIndex::Make(table_));
+  ASSERT_OK_AND_ASSIGN(auto binding, TableBinding::Make(table_));
   auto check_limit = [&](const cp::Expression &expr,
-                         size_t stile::CompileOptions::*budget,
+                         size_t row_interpreter::CompileOptions::*budget,
                          size_t required) {
     SCOPED_TRACE(expr.ToString());
     ASSERT_OK_AND_ASSIGN(auto bound, expr.Bind(*table_->schema()));
-    stile::CompileOptions options;
+    row_interpreter::CompileOptions options;
     options.*budget = required;
-    ASSERT_OK(Predicate::Compile(bound, index, options).status());
+    ASSERT_OK(CompiledPredicate::Compile(bound, binding, options).status());
     options.*budget = required - 1;
-    EXPECT_TRUE(
-        Predicate::Compile(bound, index, options).status().IsCapacityError());
+    EXPECT_TRUE(CompiledPredicate::Compile(bound, binding, options)
+                    .status()
+                    .IsCapacityError());
   };
   const auto twice = cp::or_(in, in);
-  check_limit(twice, &stile::CompileOptions::max_set_values, 6);
-  check_limit(twice, &stile::CompileOptions::max_set_chunks, 6);
-  check_limit(cp::or_(like, like), &stile::CompileOptions::max_literal_bytes,
-              4);
+  check_limit(twice, &row_interpreter::CompileOptions::max_set_values, 6);
+  check_limit(twice, &row_interpreter::CompileOptions::max_set_chunks, 6);
+  check_limit(cp::or_(like, like),
+              &row_interpreter::CompileOptions::max_literal_bytes, 4);
 
   // An unsupported sibling cannot hide a hard budget failure.
   const auto unsupported = cp::call("is_finite", {cp::field_ref("d")});
   for (const auto &expr :
        {cp::or_(unsupported, in), cp::or_(in, unsupported)}) {
     ASSERT_OK_AND_ASSIGN(auto bound, expr.Bind(*table_->schema()));
-    stile::CompileOptions options;
+    row_interpreter::CompileOptions options;
     options.max_set_chunks = 2;
-    EXPECT_TRUE(
-        Predicate::Compile(bound, index, options).status().IsCapacityError());
+    EXPECT_TRUE(CompiledPredicate::Compile(bound, binding, options)
+                    .status()
+                    .IsCapacityError());
     options.max_set_chunks = 3;
-    EXPECT_TRUE(
-        Predicate::Compile(bound, index, options).status().IsNotImplemented());
+    EXPECT_TRUE(CompiledPredicate::Compile(bound, binding, options)
+                    .status()
+                    .IsNotImplemented());
   }
 }
 
-TEST_F(StilePredicateTest, SoftAndHardDepthLimitsAreDistinct) {
-  ASSERT_OK_AND_ASSIGN(auto index, TableIndex::Make(table_));
+TEST_F(RowInterpreterPredicateTest, SoftAndHardDepthLimitsAreDistinct) {
+  ASSERT_OK_AND_ASSIGN(auto binding, TableBinding::Make(table_));
   auto compile_at_depth = [&](int depth, int max_depth) -> arrow::Status {
     auto expression = cp::field_ref("b");
     for (int i = 0; i < depth; ++i)
       expression = cp::not_(std::move(expression));
     ARROW_ASSIGN_OR_RAISE(auto bound, expression.Bind(*table_->schema()));
-    stile::CompileOptions options;
+    row_interpreter::CompileOptions options;
     options.max_depth = max_depth;
-    return Predicate::Compile(bound, index, options).status();
+    return CompiledPredicate::Compile(bound, binding, options).status();
   };
   ASSERT_OK(compile_at_depth(3, 3));
   EXPECT_TRUE(compile_at_depth(4, 3).IsNotImplemented());
@@ -699,21 +723,21 @@ TEST_F(StilePredicateTest, SoftAndHardDepthLimitsAreDistinct) {
   EXPECT_TRUE(compile_at_depth(257, 300).IsCapacityError());
 }
 
-TEST_F(StilePredicateTest,
+TEST_F(RowInterpreterPredicateTest,
        PredicateAloneOwnsBuffersDuringConcurrentEvaluation) {
   auto expression =
       cp::call("equal", {cp::field_ref("i"), cp::literal(int32_t{1})});
   auto bound = expression.Bind(*table_->schema());
   ASSERT_TRUE(bound.ok());
-  auto index = TableIndex::Make(table_);
-  ASSERT_TRUE(index.ok());
-  auto result = Predicate::Compile(*bound, *index);
+  auto binding = TableBinding::Make(table_);
+  ASSERT_TRUE(binding.ok());
+  auto result = CompiledPredicate::Compile(*bound, *binding);
   ASSERT_TRUE(result.ok());
   auto predicate = std::move(result).ValueOrDie();
   const auto rows = table_->num_rows();
   std::weak_ptr<arrow::Buffer> buffer =
       table_->column(0)->chunk(1)->data()->buffers[1];
-  *index = nullptr;
+  *binding = nullptr;
   table_.reset();
   EXPECT_FALSE(buffer.expired());
   std::vector<std::future<bool>> readers;

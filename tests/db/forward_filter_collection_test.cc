@@ -53,8 +53,8 @@ class ForwardAccessProbe final : public ailego::Logger {
       return;
     }
     if (message.find("Forward filter evaluator:") == std::string::npos) return;
-    if (message.find("backend[stile]") != std::string::npos) {
-      ++stile;
+    if (message.find("backend[row_interpreter]") != std::string::npos) {
+      ++row_interpreter;
     } else if (message.find("backend[arrow]") != std::string::npos) {
       ++arrow;
     }
@@ -77,7 +77,7 @@ class ForwardAccessProbe final : public ailego::Logger {
   int prepared() const {
     return locked.load() + views.load();
   }
-  std::atomic<int> locked{0}, views{0}, stile{0}, arrow{0};
+  std::atomic<int> locked{0}, views{0}, row_interpreter{0}, arrow{0};
   std::mutex mutex;
   std::condition_variable cv;
   bool entered{false}, block{false};
@@ -192,7 +192,7 @@ class ForwardFilterCollectionTest : public testing::TestWithParam<bool> {
   }
   void expect_sealed_access() const {
     EXPECT_GT(probe_->prepared(), 0);
-    EXPECT_EQ(probe_->stile.load(), probe_->views.load());
+    EXPECT_EQ(probe_->row_interpreter.load(), probe_->views.load());
     EXPECT_EQ(probe_->arrow.load(), probe_->locked.load());
     if (GetParam()) {
       EXPECT_GT(probe_->views.load(), 0);
@@ -205,7 +205,7 @@ class ForwardFilterCollectionTest : public testing::TestWithParam<bool> {
   void reset_probe() {
     probe_->locked = 0;
     probe_->views = 0;
-    probe_->stile = 0;
+    probe_->row_interpreter = 0;
     probe_->arrow = 0;
   }
   std::set<std::string> keys(const Result<DocPtrList> &result) {
@@ -290,7 +290,7 @@ TEST_P(ForwardFilterCollectionTest, OptimizerBackendSelection) {
     reset_probe();
     EXPECT_EQ(keys(collection_->query(query(condition))), expected);
     EXPECT_EQ(probe_->prepared(), 0);
-    EXPECT_EQ(probe_->stile.load(), 0);
+    EXPECT_EQ(probe_->row_interpreter.load(), 0);
     EXPECT_EQ(probe_->arrow.load(), 0);
   }
   reset_probe();

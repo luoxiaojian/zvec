@@ -1,7 +1,7 @@
 // Copyright 2025-present the zvec project
 // SPDX-License-Identifier: Apache-2.0
 
-#include "table_index.h"
+#include "table_binding.h"
 #include <limits>
 #include <utility>
 #include <arrow/type_traits.h>
@@ -9,10 +9,10 @@
 #include <arrow/util/checked_cast.h>
 #include "validation.h"
 
-namespace zvec::stile {
+namespace zvec::row_interpreter {
 namespace {
 
-using Layout = ColumnIndex::Layout;
+using Layout = ColumnBinding::Layout;
 
 Layout LayoutOf(const arrow::DataType &type, int *byte_width) {
   *byte_width = 0;
@@ -57,13 +57,13 @@ const uint8_t *CpuData(const std::shared_ptr<arrow::Buffer> &buffer) {
 struct OwnedChunks {
   std::vector<const arrow::Array *> arrays;
   std::vector<int64_t> ends;
-  std::vector<ColumnIndex::Span> spans;
+  std::vector<ColumnBinding::Span> spans;
   std::vector<uint32_t> buckets;
 };
 
 }  // namespace
 
-ColumnIndex::ColumnIndex() {
+ColumnBinding::ColumnBinding() {
   // Virtual row numbers also expose empty chunk lists.
   static const std::vector<const arrow::Array *> empty_arrays;
   static const std::vector<int64_t> empty_ends;
@@ -71,7 +71,7 @@ ColumnIndex::ColumnIndex() {
   chunks_.ends = &empty_ends;
 }
 
-void ColumnIndex::set_layout(BorrowedLayout layout) {
+void ColumnBinding::set_layout(BorrowedLayout layout) {
   chunks_ = std::move(layout);
   const auto &ends = chunk_ends();
   end_rows_ = ends.data();
@@ -90,7 +90,7 @@ void ColumnIndex::set_layout(BorrowedLayout layout) {
   }
 }
 
-arrow::Result<ColumnIndex::Ptr> ColumnIndex::Bind(
+arrow::Result<ColumnBinding::Ptr> ColumnBinding::Bind(
     std::shared_ptr<arrow::Field> field,
     std::shared_ptr<arrow::ChunkedArray> data, BorrowedLayout layout) try {
   if (!field || !field->type() || !data || !data->type() || !layout.owner ||
@@ -125,7 +125,7 @@ arrow::Result<ColumnIndex::Ptr> ColumnIndex::Bind(
           "Inconsistent borrowed Arrow chunk buckets");
     }
   }
-  auto column = std::shared_ptr<ColumnIndex>(new ColumnIndex);
+  auto column = std::shared_ptr<ColumnBinding>(new ColumnBinding);
   if (layout.cpu_accessible) {
     column->layout_ = LayoutOf(*field->type(), &column->byte_width_);
     if (HasSpans(column->layout_) && !ends.empty() && !layout.read_span) {
@@ -140,10 +140,10 @@ arrow::Result<ColumnIndex::Ptr> ColumnIndex::Bind(
   column->set_layout(std::move(layout));
   return Ptr(std::move(column));
 } catch (const std::bad_alloc &) {
-  return arrow::Status::OutOfMemory("stile: binding an Arrow column");
+  return arrow::Status::OutOfMemory("row interpreter: binding an Arrow column");
 }
 
-arrow::Result<ColumnIndex::Ptr> ColumnIndex::Make(
+arrow::Result<ColumnBinding::Ptr> ColumnBinding::Make(
     std::shared_ptr<arrow::Field> field,
     std::shared_ptr<arrow::ChunkedArray> data, bool validate_full) try {
   if (!field || !field->type() || !data || !data->type())
@@ -152,7 +152,7 @@ arrow::Result<ColumnIndex::Ptr> ColumnIndex::Make(
     return arrow::Status::TypeError("Column type differs from its field: ",
                                     field->name());
   }
-  auto column = std::shared_ptr<ColumnIndex>(new ColumnIndex);
+  auto column = std::shared_ptr<ColumnBinding>(new ColumnBinding);
   column->layout_ = LayoutOf(*field->type(), &column->byte_width_);
   auto owned = std::make_shared<OwnedChunks>();
   BorrowedLayout layout;
@@ -252,39 +252,41 @@ arrow::Result<ColumnIndex::Ptr> ColumnIndex::Make(
   column->set_layout(std::move(layout));
   return Ptr(std::move(column));
 } catch (const std::bad_alloc &) {
-  return arrow::Status::OutOfMemory("stile: building a column index");
+  return arrow::Status::OutOfMemory(
+      "row interpreter: preparing a column binding");
 } catch (const std::length_error &e) {
-  return arrow::Status::CapacityError("stile: ", e.what());
+  return arrow::Status::CapacityError("row interpreter: ", e.what());
 }
 
-ColumnIndex::Ptr ColumnIndex::MakeRowNumber(std::shared_ptr<arrow::Field> field,
-                                            int64_t length) try {
+ColumnBinding::Ptr ColumnBinding::MakeRowNumber(
+    std::shared_ptr<arrow::Field> field, int64_t length) try {
   return MakeRowNumberChecked(std::move(field), length).ValueOr(nullptr);
 } catch (const std::bad_alloc &) {
   return nullptr;  // The checked factory could not allocate an Arrow status.
 }
 
-arrow::Result<ColumnIndex::Ptr> ColumnIndex::MakeRowNumberChecked(
+arrow::Result<ColumnBinding::Ptr> ColumnBinding::MakeRowNumberChecked(
     std::shared_ptr<arrow::Field> field, int64_t length) try {
   if (!field || !field->type() || length < 0)
     return arrow::Status::Invalid("Invalid row-number field or length");
   if (field->type()->id() != arrow::Type::UINT64)
     return arrow::Status::TypeError("Row numbers require uint64");
-  auto column = std::shared_ptr<ColumnIndex>(new ColumnIndex);
+  auto column = std::shared_ptr<ColumnBinding>(new ColumnBinding);
   column->field_ = std::move(field);
   column->length_ = length;
   column->layout_ = Layout::kRowNumber;
   return column;
 } catch (const std::bad_alloc &) {
-  return arrow::Status::OutOfMemory("stile: building a row-number column");
+  return arrow::Status::OutOfMemory(
+      "row interpreter: building a row-number column");
 }
 
-arrow::Result<TableIndex::Ptr> TableIndex::Make(
+arrow::Result<TableBinding::Ptr> TableBinding::Make(
     const std::shared_ptr<arrow::Table> &table, bool validate_full) try {
   if (!table || !table->schema() || table->num_rows() < 0 ||
       static_cast<size_t>(table->num_columns()) != table->columns().size())
     return arrow::Status::Invalid("Missing table or inconsistent schema");
-  std::vector<ColumnIndex::Ptr> columns;
+  std::vector<ColumnBinding::Ptr> columns;
   columns.reserve(static_cast<size_t>(table->num_columns()));
   for (int i = 0; i < table->num_columns(); ++i) {
     const auto &data = table->columns()[i];
@@ -293,28 +295,29 @@ arrow::Result<TableIndex::Ptr> TableIndex::Make(
           "Missing column or inconsistent table row count");
     ARROW_ASSIGN_OR_RAISE(
         auto column,
-        ColumnIndex::Make(table->schema()->field(i), data, validate_full));
+        ColumnBinding::Make(table->schema()->field(i), data, validate_full));
     columns.push_back(std::move(column));
   }
   return Make(table->schema(), table->num_rows(), std::move(columns));
 } catch (const std::bad_alloc &) {
-  return arrow::Status::OutOfMemory("stile: building a table index");
+  return arrow::Status::OutOfMemory(
+      "row interpreter: preparing a table binding");
 } catch (const std::length_error &e) {
-  return arrow::Status::CapacityError("stile: ", e.what());
+  return arrow::Status::CapacityError("row interpreter: ", e.what());
 }
 
-arrow::Result<TableIndex::Ptr> TableIndex::Make(
+arrow::Result<TableBinding::Ptr> TableBinding::Make(
     std::shared_ptr<arrow::Schema> schema, int64_t num_rows,
-    const std::vector<ColumnIndex::Ptr> &columns) try {
+    const std::vector<ColumnBinding::Ptr> &columns) try {
   return Make(std::move(schema), num_rows,
-              std::vector<ColumnIndex::Ptr>(columns));
+              std::vector<ColumnBinding::Ptr>(columns));
 } catch (const std::bad_alloc &) {
-  return arrow::Status::OutOfMemory("stile: copying column indexes");
+  return arrow::Status::OutOfMemory("row interpreter: copying column bindings");
 }
 
-arrow::Result<TableIndex::Ptr> TableIndex::Make(
+arrow::Result<TableBinding::Ptr> TableBinding::Make(
     std::shared_ptr<arrow::Schema> schema, int64_t num_rows,
-    std::vector<ColumnIndex::Ptr> &&columns) try {
+    std::vector<ColumnBinding::Ptr> &&columns) try {
   if (!schema || num_rows < 0 ||
       static_cast<size_t>(schema->num_fields()) != columns.size()) {
     return arrow::Status::Invalid("Schema does not match the columns");
@@ -329,9 +332,10 @@ arrow::Result<TableIndex::Ptr> TableIndex::Make(
                                     " does not match the schema or row count");
     }
   }
-  return Ptr(new TableIndex(std::move(schema), num_rows, std::move(columns)));
+  return Ptr(new TableBinding(std::move(schema), num_rows, std::move(columns)));
 } catch (const std::bad_alloc &) {
-  return arrow::Status::OutOfMemory("stile: composing a table index");
+  return arrow::Status::OutOfMemory(
+      "row interpreter: composing a table binding");
 }
 
-}  // namespace zvec::stile
+}  // namespace zvec::row_interpreter

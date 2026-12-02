@@ -21,7 +21,7 @@
 #include "like.h"
 #include "value_index.h"
 
-namespace zvec::stile::internal {
+namespace zvec::row_interpreter::internal {
 
 using detail::kTfFalse;
 using detail::kTfNull;
@@ -29,14 +29,14 @@ using detail::kTfTrue;
 using detail::Node;
 using detail::Tf;
 
-STILE_INLINE Tf ToTf(bool value) {
+ZVEC_ROW_INTERPRETER_INLINE Tf ToTf(bool value) {
   return static_cast<Tf>(2 - static_cast<int>(value));
 }
 // NULL unless valid; without a branch.
-STILE_INLINE Tf ToTf(bool valid, bool value) {
+ZVEC_ROW_INTERPRETER_INLINE Tf ToTf(bool valid, bool value) {
   return static_cast<Tf>(static_cast<unsigned>(valid) << (value ? 0 : 1));
 }
-STILE_INLINE Tf NotTf(Tf value) {
+ZVEC_ROW_INTERPRETER_INLINE Tf NotTf(Tf value) {
   return static_cast<Tf>(((value & 1) << 1) | (value >> 1));
 }
 inline Tf ToTf(Truth truth) {
@@ -62,7 +62,7 @@ class Leaf : public Node {
   void prefetch(const Row *rows, size_t count) const final {
     for (size_t i = 0; i < count; ++i) self().prefetch_one(rows[i]);
   }
-  STILE_INLINE void prefetch_one(const Row &) const {}
+  ZVEC_ROW_INTERPRETER_INLINE void prefetch_one(const Row &) const {}
 
  private:
   const Derived &self() const {
@@ -73,7 +73,7 @@ class Leaf : public Node {
 class Constant final : public Leaf<Constant> {
  public:
   explicit Constant(Tf value) : value_(value) {}
-  STILE_INLINE Tf eval_one(const Row &) const {
+  ZVEC_ROW_INTERPRETER_INLINE Tf eval_one(const Row &) const {
     return value_;
   }
   int cost() const override {
@@ -88,12 +88,12 @@ template <typename ColumnT>
 class BooleanColumn final : public Leaf<BooleanColumn<ColumnT>> {
  public:
   explicit BooleanColumn(ColumnT column) : column_(std::move(column)) {}
-  STILE_INLINE Tf eval_one(const Row &row) const {
+  ZVEC_ROW_INTERPRETER_INLINE Tf eval_one(const Row &row) const {
     bool value = false;
     const bool valid = column_.load(row, &value);
     return ToTf(valid, value);
   }
-  STILE_INLINE void prefetch_one(const Row &row) const {
+  ZVEC_ROW_INTERPRETER_INLINE void prefetch_one(const Row &row) const {
     column_.prefetch(row);
   }
 
@@ -116,12 +116,12 @@ class Compare final : public Leaf<Compare<ColumnT, Op>> {
   using Value = typename ColumnT::Value;
   Compare(ColumnT column, typename ColumnT::Literal literal)
       : column_(std::move(column)), literal_(std::move(literal)) {}
-  STILE_INLINE Tf eval_one(const Row &row) const {
+  ZVEC_ROW_INTERPRETER_INLINE Tf eval_one(const Row &row) const {
     Value value{};
     const bool valid = column_.load(row, &value);
     return ToTf(valid, Op{}(value, static_cast<Value>(literal_)));
   }
-  STILE_INLINE void prefetch_one(const Row &row) const {
+  ZVEC_ROW_INTERPRETER_INLINE void prefetch_one(const Row &row) const {
     column_.prefetch(row);
   }
   int cost() const override {
@@ -147,7 +147,7 @@ class Between final : public Leaf<Between<ColumnT>> {
         high_(std::move(high)),
         low_inclusive_(low_inclusive),
         high_inclusive_(high_inclusive) {}
-  STILE_INLINE Tf eval_one(const Row &row) const {
+  ZVEC_ROW_INTERPRETER_INLINE Tf eval_one(const Row &row) const {
     Value value{};
     const bool valid = column_.load(row, &value);
     const auto low = static_cast<Value>(low_);
@@ -156,7 +156,7 @@ class Between final : public Leaf<Between<ColumnT>> {
     const bool below = high_inclusive_ ? value <= high : value < high;
     return ToTf(valid, above && below);
   }
-  STILE_INLINE void prefetch_one(const Row &row) const {
+  ZVEC_ROW_INTERPRETER_INLINE void prefetch_one(const Row &row) const {
     column_.prefetch(row);
   }
   int cost() const override {
@@ -174,7 +174,7 @@ class IsNull final : public Leaf<IsNull<ColumnT>> {
  public:
   IsNull(ColumnT column, bool nan_is_null)
       : column_(std::move(column)), nan_is_null_(nan_is_null) {}
-  STILE_INLINE Tf eval_one(const Row &row) const {
+  ZVEC_ROW_INTERPRETER_INLINE Tf eval_one(const Row &row) const {
     using Value = typename ColumnT::Value;
     if constexpr (std::is_floating_point_v<Value>) {
       if (nan_is_null_) {
@@ -185,7 +185,7 @@ class IsNull final : public Leaf<IsNull<ColumnT>> {
     }
     return ToTf(!column_.valid(row));
   }
-  STILE_INLINE void prefetch_one(const Row &row) const {
+  ZVEC_ROW_INTERPRETER_INLINE void prefetch_one(const Row &row) const {
     column_.prefetch(row);
   }
 
@@ -198,10 +198,10 @@ template <typename ColumnT>
 class IsValid final : public Leaf<IsValid<ColumnT>> {
  public:
   explicit IsValid(ColumnT column) : column_(std::move(column)) {}
-  STILE_INLINE Tf eval_one(const Row &row) const {
+  ZVEC_ROW_INTERPRETER_INLINE Tf eval_one(const Row &row) const {
     return ToTf(column_.valid(row));
   }
-  STILE_INLINE void prefetch_one(const Row &row) const {
+  ZVEC_ROW_INTERPRETER_INLINE void prefetch_one(const Row &row) const {
     column_.prefetch(row);
   }
 
@@ -354,12 +354,12 @@ class Like final : public Leaf<Like<ColumnT>> {
  public:
   Like(ColumnT column, LikeMatcher matcher)
       : column_(std::move(column)), matcher_(std::move(matcher)) {}
-  STILE_INLINE Tf eval_one(const Row &row) const {
+  ZVEC_ROW_INTERPRETER_INLINE Tf eval_one(const Row &row) const {
     std::string_view value;
     if (!column_.read(row, &value)) return kTfNull;
     return ToTf(matcher_.match(value));
   }
-  STILE_INLINE void prefetch_one(const Row &row) const {
+  ZVEC_ROW_INTERPRETER_INLINE void prefetch_one(const Row &row) const {
     column_.prefetch(row);
   }
   int cost() const override {
@@ -403,7 +403,7 @@ class In final : public Leaf<In<ColumnT>> {
     set_.finish();
   }
 
-  STILE_INLINE Tf eval_one(const Row &row) const {
+  ZVEC_ROW_INTERPRETER_INLINE Tf eval_one(const Row &row) const {
     Value value;
     if (!column_.read(row, &value)) {
       if (behavior_ == Behavior::MATCH) return ToTf(set_has_null_);
@@ -419,7 +419,7 @@ class In final : public Leaf<In<ColumnT>> {
     return behavior_ == Behavior::INCONCLUSIVE && set_has_null_ ? kTfNull
                                                                 : kTfFalse;
   }
-  STILE_INLINE void prefetch_one(const Row &row) const {
+  ZVEC_ROW_INTERPRETER_INLINE void prefetch_one(const Row &row) const {
     column_.prefetch(row);
   }
   int cost() const override {
@@ -433,8 +433,8 @@ class In final : public Leaf<In<ColumnT>> {
   IndexFor<Value> set_;
 };
 
-// ListMembership (see stile/functions.h): operator== on numbers, so one key
-// for +0/-0 and none for NaN; bytewise on binary values.
+// ListMembership (see row_interpreter/functions.h): operator== on numbers, so
+// one key for +0/-0 and none for NaN; bytewise on binary values.
 template <typename ListArrayT, typename ElementArrayT, bool kAll>
 class Membership final
     : public Leaf<Membership<ListArrayT, ElementArrayT, kAll>> {
@@ -463,7 +463,7 @@ class Membership final
     set_.finish();
   }
 
-  STILE_INLINE Tf eval_one(const Row &row) const {
+  ZVEC_ROW_INTERPRETER_INLINE Tf eval_one(const Row &row) const {
     int64_t local;
     const ListArrayT *list = lists_.list(row, &local);
     if (!list) return kTfNull;
@@ -493,7 +493,7 @@ class Membership final
       return kTfFalse;
     }
   }
-  STILE_INLINE void prefetch_one(const Row &row) const {
+  ZVEC_ROW_INTERPRETER_INLINE void prefetch_one(const Row &row) const {
     lists_.prefetch(row);
   }
   int cost() const override {
@@ -555,4 +555,4 @@ class Membership final
   uint64_t mask_ = 0;
 };
 
-}  // namespace zvec::stile::internal
+}  // namespace zvec::row_interpreter::internal

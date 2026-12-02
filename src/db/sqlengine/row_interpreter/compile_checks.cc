@@ -14,10 +14,11 @@
 
 // Kernel identity checks and LIKE initialization rely on Arrow 21 semantics.
 #if ARROW_VERSION_MAJOR != 21
-#error "Verify Stile's compatibility before changing the Arrow 21 requirement."
+#error \
+    "Verify row interpreter compatibility before changing the Arrow 21 requirement."
 #endif
 
-namespace zvec::stile {
+namespace zvec::row_interpreter {
 namespace {
 namespace cp = arrow::compute;
 using Function = std::shared_ptr<cp::Function>;
@@ -92,7 +93,8 @@ const Builtins &KnownFunctions() {
 }
 
 arrow::Status Charge(uint64_t n, size_t *remaining, const char *what) {
-  if (n > *remaining) return arrow::Status::CapacityError("stile: ", what);
+  if (n > *remaining)
+    return arrow::Status::CapacityError("row interpreter: ", what);
   *remaining -= static_cast<size_t>(n);
   return arrow::Status::OK();
 }
@@ -112,7 +114,8 @@ arrow::Status CheckKernel(const cp::Expression::Call &call) {
   auto *expected = entry->second.get();
   auto unsupported = [&] {
     return arrow::Status::NotImplemented(
-        "stile: unrecognized bound kernel or options for ", call.function_name);
+        "row interpreter: unrecognized bound kernel or options for ",
+        call.function_name);
   };
   const auto *options = call.options.get();
   if (call.function_name == "cast") {
@@ -157,7 +160,7 @@ arrow::Status Initialize() try {
 } catch (InitializationFailure &failure) {
   return std::move(failure.status);
 } catch (const std::bad_alloc &) {
-  return arrow::Status::OutOfMemory("stile: initializing built-ins");
+  return arrow::Status::OutOfMemory("row interpreter: initializing built-ins");
 }
 
 namespace internal {
@@ -181,7 +184,8 @@ arrow::Status CompileChecks::check_tree(const cp::Expression &root) {
     const unsigned depth = tree[i].depth;
     const size_t group = tree[i].logic_root;
     if (depth > 256)
-      return arrow::Status::CapacityError("stile: physical depth exceeds 256");
+      return arrow::Status::CapacityError(
+          "row interpreter: physical depth exceeds 256");
     // A comparison may have a cast, list length and field below its leaf.
     if (depth > static_cast<uint64_t>(options_.max_depth) + 3)
       exceeds_boolean_depth = true;
@@ -193,7 +197,8 @@ arrow::Status CompileChecks::check_tree(const cp::Expression &root) {
       // roots by index because push_back can relocate the traversal.
       const bool logic = IsBinaryLogic(*call);
       if (logic && ++tree[group].operands > options_.max_operands)
-        return arrow::Status::CapacityError("stile: flattened operand budget");
+        return arrow::Status::CapacityError(
+            "row interpreter: flattened operand budget");
       for (const auto &arg : call->arguments) {
         const auto *child = arg.is_valid() ? arg.call() : nullptr;
         const bool same = logic && child && child->arguments.size() == 2 &&
@@ -214,16 +219,16 @@ arrow::Status CompileChecks::check_tree(const cp::Expression &root) {
     }
   }
   if (exceeds_boolean_depth)
-    return arrow::Status::NotImplemented("stile: expression depth");
+    return arrow::Status::NotImplemented("row interpreter: expression depth");
   return fallback;
 }
 
 arrow::Status CompileChecks::check_node(const cp::Expression &expr) {
   if (!expr.is_valid() || !expr.type())
-    return arrow::Status::NotImplemented("stile: unbound expression");
+    return arrow::Status::NotImplemented("row interpreter: unbound expression");
   if (const auto *call = expr.call()) {
     if (!call->kernel || !call->function)
-      return arrow::Status::NotImplemented("stile: unbound call");
+      return arrow::Status::NotImplemented("row interpreter: unbound call");
     ARROW_RETURN_NOT_OK(CheckKernel(*call));
     if (call->function_name == "is_in") {
       const auto *in =
@@ -244,7 +249,8 @@ arrow::Status CompileChecks::check_node(const cp::Expression &expr) {
     }
   } else if (const auto *literal = expr.literal()) {
     if (!literal->is_scalar())
-      return arrow::Status::NotImplemented("stile: non-scalar literal");
+      return arrow::Status::NotImplemented(
+          "row interpreter: non-scalar literal");
     const auto &scalar = *literal->scalar();
     if (const auto *binary =
             dynamic_cast<const arrow::BaseBinaryScalar *>(&scalar)) {
@@ -254,7 +260,8 @@ arrow::Status CompileChecks::check_node(const cp::Expression &expr) {
         ARROW_RETURN_NOT_OK(
             Charge(binary->value->size(), &bytes_, "literal byte budget"));
         if (!binary->value->is_cpu())
-          return arrow::Status::NotImplemented("stile: non-CPU literal");
+          return arrow::Status::NotImplemented(
+              "row interpreter: non-CPU literal");
         if (binary->value->size() && !binary->value->data())
           return arrow::Status::Invalid("Missing binary literal data");
       }
@@ -263,7 +270,7 @@ arrow::Status CompileChecks::check_node(const cp::Expression &expr) {
       ARROW_RETURN_NOT_OK(
           Charge((fixed->bit_width() + 7) / 8, &bytes_, "literal byte budget"));
     } else {
-      return arrow::Status::NotImplemented("stile: literal type");
+      return arrow::Status::NotImplemented("row interpreter: literal type");
     }
     if (options_.validate_full) ARROW_RETURN_NOT_OK(scalar.ValidateFull());
   }
@@ -292,7 +299,7 @@ arrow::Status CompileChecks::check_membership(
   }
   if (!found->second.values)
     return arrow::Status::NotImplemented(
-        "stile: unavailable membership description");
+        "row interpreter: unavailable membership description");
   return charge_set(arrow::Datum(found->second.values));
 }
 
@@ -302,7 +309,7 @@ arrow::Status CompileChecks::charge_set(const arrow::Datum &set) {
   if (length < 0) return arrow::Status::Invalid("Invalid set length");
   if (static_cast<uint64_t>(length) > std::numeric_limits<int32_t>::max())
     return arrow::Status::CapacityError(
-        "stile: set exceeds member index capacity");
+        "row interpreter: set exceeds member index capacity");
   ARROW_RETURN_NOT_OK(
       Charge(static_cast<size_t>(length), &values_, "set cardinality budget"));
   ARROW_RETURN_NOT_OK(Charge(chunks, &chunks_, "set chunk budget"));
@@ -331,4 +338,4 @@ arrow::Status CompileChecks::check_set_chunk(
                                 : arrow::internal::ValidateArray(chunk);
 }
 }  // namespace internal
-}  // namespace zvec::stile
+}  // namespace zvec::row_interpreter

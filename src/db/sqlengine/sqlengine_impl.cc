@@ -31,7 +31,7 @@
 #include "db/sqlengine/parser/zvec_parser.h"
 #include "db/sqlengine/planner/op_register.h"
 #include "db/sqlengine/planner/query_planner.h"
-#include "db/sqlengine/stile/predicate.h"
+#include "db/sqlengine/row_interpreter/predicate.h"
 
 namespace zvec::sqlengine {
 
@@ -44,9 +44,10 @@ void global_init() {
       LOG_ERROR("arrow compute init failed: [%s]", status.ToString().c_str());
       abort();
     }
-    status = stile::Initialize();
+    status = row_interpreter::Initialize();
     if (!status.ok()) {
-      LOG_ERROR("stile init failed: [%s]", status.ToString().c_str());
+      LOG_ERROR("Row interpreter initialization failed: [%s]",
+                status.ToString().c_str());
       abort();
     }
     status = OpRegister::register_ops();

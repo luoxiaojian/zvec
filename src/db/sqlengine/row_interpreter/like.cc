@@ -8,7 +8,7 @@
 #include "like.h"
 #include <optional>
 
-namespace zvec::stile::internal {
+namespace zvec::row_interpreter::internal {
 namespace {
 
 // Well-formed UTF-8 (no overlong forms, surrogates or values past U+10FFFF).
@@ -102,4 +102,4 @@ arrow::Result<LikeMatcher> LikeMatcher::Make(
   return arrow::Status::NotImplemented("LIKE pattern needs RE2");
 }
 
-}  // namespace zvec::stile::internal
+}  // namespace zvec::row_interpreter::internal

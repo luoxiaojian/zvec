@@ -13,11 +13,11 @@
 #include "compile_checks.h"
 #include "nodes.h"
 
-namespace zvec::stile {
+namespace zvec::row_interpreter {
 namespace internal {
 
 arrow::Status Unsupported(const std::string &what) {
-  return arrow::Status::NotImplemented("stile: ", what);
+  return arrow::Status::NotImplemented("row interpreter: ", what);
 }
 
 namespace {
@@ -84,7 +84,7 @@ NodePtr MakeCompare(CompareOp op, ColumnT column,
 
 class Compiler {
  public:
-  Compiler(const TableIndex &table, const CompileOptions &options)
+  Compiler(const TableBinding &table, const CompileOptions &options)
       : table_(table),
         options_(options),
         checks_(options),
@@ -107,7 +107,7 @@ class Compiler {
           ToTf(static_cast<const arrow::BooleanScalar &>(scalar).value));
     }
     if (expression.field_ref()) {
-      const ColumnIndex *column = field_of(expression);
+      const ColumnBinding *column = field_of(expression);
       if (!column) return Unsupported("field reference");
       return VisitColumn(*column, [](auto typed) -> NodeResult {
         using ColumnT = decltype(typed);
@@ -296,7 +296,7 @@ class Compiler {
 
   // A column whose chunk boundaries every referenced column shares, so a
   // row is located once per evaluation; null when they differ.
-  const ColumnIndex *shared_layout() {
+  const ColumnBinding *shared_layout() {
     if (referenced_.empty()) return nullptr;
     const auto *first = referenced_.front();
     const auto &ends = first->chunk_ends();
@@ -304,7 +304,7 @@ class Compiler {
     // Check each distinct layout once even for very wide generated expressions.
     if (referenced_.size() > 2) {
       std::sort(referenced_.begin(), referenced_.end(),
-                std::less<const ColumnIndex *>{});
+                std::less<const ColumnBinding *>{});
       referenced_.erase(std::unique(referenced_.begin(), referenced_.end()),
                         referenced_.end());
     }
@@ -317,7 +317,7 @@ class Compiler {
 
  private:
   // The table column of a top-level field reference, if its type matches.
-  const ColumnIndex *field_of(const cp::Expression &expression) {
+  const ColumnBinding *field_of(const cp::Expression &expression) {
     const auto *parameter = expression.parameter();
     if (!parameter || parameter->indices.size() != 1) return nullptr;
     const int index = parameter->indices[0];
@@ -338,13 +338,13 @@ class Compiler {
   // A field, or list_value_length of a list field.
   template <typename Make>
   NodeResult visit_base(const cp::Expression &expression, Make &&make) {
-    if (const ColumnIndex *column = field_of(expression)) {
+    if (const ColumnBinding *column = field_of(expression)) {
       return VisitColumn(*column, make);
     }
     const auto *call = expression.call();
     if (call && call->function_name == "list_value_length" &&
         call->arguments.size() == 1) {
-      if (const ColumnIndex *column = field_of(call->arguments[0])) {
+      if (const ColumnBinding *column = field_of(call->arguments[0])) {
         return VisitList(*column, [&](auto lists) -> NodeResult {
           return make(ListLength<typename decltype(lists)::Array>(*column));
         });
@@ -424,7 +424,7 @@ class Compiler {
   }
 
   NodeResult like_call(const cp::Expression::Call &call) {
-    const ColumnIndex *column = field_of(call.arguments[0]);
+    const ColumnBinding *column = field_of(call.arguments[0]);
     const auto *options =
         dynamic_cast<const cp::MatchSubstringOptions *>(call.options.get());
     if (!column || !options) return Unsupported("LIKE operands");
@@ -443,7 +443,7 @@ class Compiler {
   }
 
   NodeResult in_call(const cp::Expression::Call &call) {
-    const ColumnIndex *column = field_of(call.arguments[0]);
+    const ColumnBinding *column = field_of(call.arguments[0]);
     const auto *options =
         dynamic_cast<const cp::SetLookupOptions *>(call.options.get());
     if (!column || !options || !options->value_set.is_arraylike()) {
@@ -481,7 +481,7 @@ class Compiler {
 
   NodeResult membership_call(const cp::Expression &argument,
                              const ListMembership &membership) {
-    const ColumnIndex *column = field_of(argument);
+    const ColumnBinding *column = field_of(argument);
     if (!column || !membership.values) {
       return Unsupported("list membership operands");
     }
@@ -505,49 +505,50 @@ class Compiler {
       };
       const auto &values = *membership.values;
       switch (element->id()) {
-#define STILE_ELEMENT(ID, ARRAY) \
-  case arrow::Type::ID:          \
+#define ZVEC_ROW_INTERPRETER_ELEMENT(ID, ARRAY) \
+  case arrow::Type::ID:                         \
     return make(static_cast<const arrow::ARRAY *>(&values));
-        STILE_ELEMENT(INT8, Int8Array)
-        STILE_ELEMENT(INT16, Int16Array)
-        STILE_ELEMENT(INT32, Int32Array)
-        STILE_ELEMENT(INT64, Int64Array)
-        STILE_ELEMENT(UINT8, UInt8Array)
-        STILE_ELEMENT(UINT16, UInt16Array)
-        STILE_ELEMENT(UINT32, UInt32Array)
-        STILE_ELEMENT(UINT64, UInt64Array)
-        STILE_ELEMENT(FLOAT, FloatArray)
-        STILE_ELEMENT(DOUBLE, DoubleArray)
-        STILE_ELEMENT(BOOL, BooleanArray)
-        STILE_ELEMENT(STRING, StringArray)
-        STILE_ELEMENT(LARGE_STRING, LargeStringArray)
-        STILE_ELEMENT(BINARY, BinaryArray)
-        STILE_ELEMENT(LARGE_BINARY, LargeBinaryArray)
-#undef STILE_ELEMENT
+        ZVEC_ROW_INTERPRETER_ELEMENT(INT8, Int8Array)
+        ZVEC_ROW_INTERPRETER_ELEMENT(INT16, Int16Array)
+        ZVEC_ROW_INTERPRETER_ELEMENT(INT32, Int32Array)
+        ZVEC_ROW_INTERPRETER_ELEMENT(INT64, Int64Array)
+        ZVEC_ROW_INTERPRETER_ELEMENT(UINT8, UInt8Array)
+        ZVEC_ROW_INTERPRETER_ELEMENT(UINT16, UInt16Array)
+        ZVEC_ROW_INTERPRETER_ELEMENT(UINT32, UInt32Array)
+        ZVEC_ROW_INTERPRETER_ELEMENT(UINT64, UInt64Array)
+        ZVEC_ROW_INTERPRETER_ELEMENT(FLOAT, FloatArray)
+        ZVEC_ROW_INTERPRETER_ELEMENT(DOUBLE, DoubleArray)
+        ZVEC_ROW_INTERPRETER_ELEMENT(BOOL, BooleanArray)
+        ZVEC_ROW_INTERPRETER_ELEMENT(STRING, StringArray)
+        ZVEC_ROW_INTERPRETER_ELEMENT(LARGE_STRING, LargeStringArray)
+        ZVEC_ROW_INTERPRETER_ELEMENT(BINARY, BinaryArray)
+        ZVEC_ROW_INTERPRETER_ELEMENT(LARGE_BINARY, LargeBinaryArray)
+#undef ZVEC_ROW_INTERPRETER_ELEMENT
         default:
           return Unsupported("list element type " + element->ToString());
       }
     });
   }
 
-  const TableIndex &table_;
+  const TableBinding &table_;
   const CompileOptions &options_;
   CompileChecks checks_;
   size_t fusion_pairs_;
-  std::vector<const ColumnIndex *> referenced_;
+  std::vector<const ColumnBinding *> referenced_;
 };
 
 }  // namespace
 }  // namespace internal
 
-Predicate::Predicate(TableIndex::Ptr table, std::unique_ptr<detail::Node> root,
-                     const ColumnIndex *layout)
+CompiledPredicate::CompiledPredicate(TableBinding::Ptr table,
+                                     std::unique_ptr<detail::Node> root,
+                                     const ColumnBinding *layout)
     : table_(std::move(table)),
       root_(std::move(root)),
       layout_(layout),
       num_rows_(table_->num_rows()) {}
 
-Predicate::~Predicate() = default;
+CompiledPredicate::~CompiledPredicate() = default;
 
 namespace {
 // Rows evaluated together: enough independent loads to keep the memory
@@ -556,8 +557,8 @@ constexpr size_t kBlock = 32;
 static_assert(kBlock <= detail::Node::kMaxBatch);
 }  // namespace
 
-void Predicate::eval_block(const int64_t *rows, size_t count, bool checked,
-                           detail::Tf *out) const {
+void CompiledPredicate::eval_block(const int64_t *rows, size_t count,
+                                   bool checked, detail::Tf *out) const {
   if (count == 0) return;
   if (checked && num_rows_ == 0) {
     std::fill(out, out + count, detail::kTfNull);
@@ -584,8 +585,8 @@ void Predicate::eval_block(const int64_t *rows, size_t count, bool checked,
   }
 }
 
-size_t Predicate::match_many(const int64_t *rows, size_t count,
-                             bool *matches) const {
+size_t CompiledPredicate::match_many(const int64_t *rows, size_t count,
+                                     bool *matches) const {
   assert(!count || (rows && matches));
   size_t total = 0;
   detail::Tf values[kBlock];
@@ -601,8 +602,8 @@ size_t Predicate::match_many(const int64_t *rows, size_t count,
   return total;
 }
 
-void Predicate::evaluate_many(const int64_t *rows, size_t count,
-                              Truth *out) const {
+void CompiledPredicate::evaluate_many(const int64_t *rows, size_t count,
+                                      Truth *out) const {
   assert(!count || (rows && out));
   constexpr Truth kTruth[3] = {Truth::kNull, Truth::kTrue, Truth::kFalse};
   detail::Tf values[kBlock];
@@ -613,24 +614,24 @@ void Predicate::evaluate_many(const int64_t *rows, size_t count,
   }
 }
 
-arrow::Result<std::unique_ptr<Predicate>> Predicate::Compile(
-    const arrow::compute::Expression &bound, TableIndex::Ptr table,
+arrow::Result<std::unique_ptr<CompiledPredicate>> CompiledPredicate::Compile(
+    const arrow::compute::Expression &bound, TableBinding::Ptr table,
     const CompileOptions &options) try {
-  if (!table) return arrow::Status::Invalid("stile: missing table");
-  ARROW_RETURN_NOT_OK(stile::Initialize());
+  if (!table) return arrow::Status::Invalid("row interpreter: missing table");
+  ARROW_RETURN_NOT_OK(row_interpreter::Initialize());
   internal::Compiler compiler(*table, options);
   ARROW_RETURN_NOT_OK(compiler.check_tree(bound));
   ARROW_ASSIGN_OR_RAISE(auto root, compiler.compile(bound, 0));
-  const ColumnIndex *layout = compiler.shared_layout();
-  return std::unique_ptr<Predicate>(
-      new Predicate(std::move(table), std::move(root), layout));
+  const ColumnBinding *layout = compiler.shared_layout();
+  return std::unique_ptr<CompiledPredicate>(
+      new CompiledPredicate(std::move(table), std::move(root), layout));
 } catch (const std::bad_alloc &) {
-  return arrow::Status::OutOfMemory("stile: compiling a predicate");
+  return arrow::Status::OutOfMemory("row interpreter: compiling a predicate");
 } catch (const std::length_error &error) {
-  return arrow::Status::CapacityError("stile: ", error.what());
+  return arrow::Status::CapacityError("row interpreter: ", error.what());
 } catch (const std::exception &error) {
-  return arrow::Status::UnknownError("stile: compiling a predicate: ",
+  return arrow::Status::UnknownError("row interpreter: compiling a predicate: ",
                                      error.what());
 }
 
-}  // namespace zvec::stile
+}  // namespace zvec::row_interpreter

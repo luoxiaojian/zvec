@@ -15,9 +15,9 @@ Apache Arrow
 Project: Apache Arrow
 Homepage: https://arrow.apache.org/
 License:  Apache License, Version 2.0
-Used in:  src/db/sqlengine/stile/like.cc
+Used in:  src/db/sqlengine/row_interpreter/like.cc
 
-The LIKE pattern classification in src/db/sqlengine/stile/like.cc derives
+The LIKE pattern classification in src/db/sqlengine/row_interpreter/like.cc derives
 from Apache Arrow 21.0.0 (cpp/src/arrow/compute/kernels/scalar_string_ascii.cc).
 
 Apache Arrow

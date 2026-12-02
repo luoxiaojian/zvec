@@ -6,8 +6,8 @@
 #include <arrow/array.h>
 #include <arrow/status.h>
 
-namespace zvec::stile::internal {
+namespace zvec::row_interpreter::internal {
 
 // Check storage metadata before Arrow validation or any typed buffer access.
 arrow::Status CheckReadable(const arrow::ArrayData &data);
-}  // namespace zvec::stile::internal
+}  // namespace zvec::row_interpreter::internal

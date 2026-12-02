@@ -4,7 +4,7 @@
 #include "validation.h"
 #include <arrow/util/align_util.h>
 
-namespace zvec::stile::internal {
+namespace zvec::row_interpreter::internal {
 namespace {
 arrow::Status CheckCpu(const arrow::ArrayData &data, unsigned depth) {
   if (!data.type) return arrow::Status::Invalid("Missing Arrow array type");
@@ -13,7 +13,7 @@ arrow::Status CheckCpu(const arrow::ArrayData &data, unsigned depth) {
   for (const auto &buffer : data.buffers) {
     if (buffer && !buffer->is_cpu()) {
       return arrow::Status::NotImplemented(
-          "Stile requires CPU-accessible buffers");
+          "The row interpreter requires CPU-accessible buffers");
     }
     if (buffer && (buffer->size() < 0 || (buffer->size() && !buffer->data()))) {
       return arrow::Status::Invalid("Invalid CPU buffer");
@@ -35,4 +35,4 @@ arrow::Status CheckReadable(const arrow::ArrayData &data) {
   }
   return arrow::Status::OK();
 }
-}  // namespace zvec::stile::internal
+}  // namespace zvec::row_interpreter::internal

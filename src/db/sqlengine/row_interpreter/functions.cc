@@ -4,7 +4,7 @@
 #include "functions.h"
 #include <utility>
 
-namespace zvec::stile {
+namespace zvec::row_interpreter {
 
 arrow::Status FunctionRegistry::add_list_membership(
     const std::string &function_name, DescribeListMembership describe) try {
@@ -15,9 +15,9 @@ arrow::Status FunctionRegistry::add_list_membership(
   }
   return arrow::Status::OK();
 } catch (const std::bad_alloc &) {
-  return arrow::Status::OutOfMemory("stile: registering a function");
+  return arrow::Status::OutOfMemory("row interpreter: registering a function");
 } catch (const std::length_error &e) {
-  return arrow::Status::CapacityError("stile: ", e.what());
+  return arrow::Status::CapacityError("row interpreter: ", e.what());
 }
 
 const FunctionRegistry::DescribeListMembership *
@@ -26,4 +26,4 @@ FunctionRegistry::find_list_membership(const std::string &function_name) const {
   return found == list_membership_.end() ? nullptr : &found->second;
 }
 
-}  // namespace zvec::stile
+}  // namespace zvec::row_interpreter
