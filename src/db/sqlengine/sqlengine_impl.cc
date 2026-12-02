@@ -28,9 +28,9 @@
 #include "db/sqlengine/parser/select_info.h"
 #include "db/sqlengine/parser/sql_info_helper.h"
 #include "db/sqlengine/parser/zvec_parser.h"
+#include "db/sqlengine/planner/forward_column_bindings.h"
 #include "db/sqlengine/planner/op_register.h"
 #include "db/sqlengine/planner/query_planner.h"
-#include "db/sqlengine/planner/stile_column_bindings.h"
 #include "db/sqlengine/stile/predicate.h"
 
 namespace zvec::sqlengine {
@@ -58,7 +58,7 @@ SQLEngine::~SQLEngine() = default;
 
 SQLEngineImpl::SQLEngineImpl(zvec::Profiler::Ptr profiler)
     : profiler_(std::move(profiler)),
-      forward_bindings_(std::make_shared<StileColumnBindings>()) {}
+      forward_bindings_(std::make_shared<ForwardColumnBindings>()) {}
 
 void SQLEngineImpl::clear_forward_bindings() {
   forward_bindings_->clear();
@@ -289,6 +289,7 @@ Result<QueryInfo::Ptr> SQLEngineImpl::parse_sql_info(
     return tl::make_unexpected(Status::InvalidArgument(
         "Analyze SQL info failed: ", query_info.error().c_str()));
   }
+  query_info.value()->set_forward_bindings(forward_bindings_);
   LOG_DEBUG("query_info: [%s]", query_info.value()->to_string().c_str());
   return query_info.value();
 }
@@ -349,7 +350,7 @@ SQLEngineImpl::search_by_query_info(
   global_init();
 
   ScopedProfilerStage stage_guard(profiler_, "build_query_plan");
-  QueryPlanner planner(collection.get(), forward_bindings_);
+  QueryPlanner planner(collection.get());
   auto plan_info =
       planner.make_plan(segments, profiler_->trace_id(), query_infos);
   if (!plan_info) {

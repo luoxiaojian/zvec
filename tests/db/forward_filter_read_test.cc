@@ -30,7 +30,7 @@
 #include <zvec/db/config.h>
 #include "db/common/file_helper.h"
 #include "db/sqlengine/planner/doc_filter.h"
-#include "db/sqlengine/planner/stile_column_bindings.h"
+#include "db/sqlengine/planner/forward_column_bindings.h"
 #include "index/utils/utils.h"
 
 namespace zvec::test {
@@ -188,14 +188,14 @@ class ForwardFilterReadTest : public testing::TestWithParam<bool> {
       const std::vector<std::string> &columns, cp::Expression expression) {
     static const FieldSchema kLocalRowId(LOCAL_ROW_ID, DataType::UINT64);
     auto info = std::make_shared<sqlengine::QueryInfo>();
+    info->set_forward_bindings(forward_bindings_);
     for (const auto &column : columns) {
       const auto *field =
           column == LOCAL_ROW_ID ? &kLocalRowId : schema_->get_field(column);
       info->add_forward_filter_schema_ptr(column, field);
     }
     return std::make_unique<sqlengine::DocFilter>(
-        segment_, info, nullptr, std::make_unique<cp::Expression>(expression),
-        forward_bindings_);
+        segment_, info, nullptr, std::make_unique<cp::Expression>(expression));
   }
 
   static ForwardReadView::Ptr make_owned_view(TablePtr table) {
@@ -259,8 +259,8 @@ class ForwardFilterReadTest : public testing::TestWithParam<bool> {
   IDMap::Ptr id_map_;
   DeleteStore::Ptr deletes_;
   VersionManager::Ptr versions_;
-  std::shared_ptr<sqlengine::StileColumnBindings> forward_bindings_{
-      std::make_shared<sqlengine::StileColumnBindings>()};
+  std::shared_ptr<sqlengine::ForwardColumnBindings> forward_bindings_{
+      std::make_shared<sqlengine::ForwardColumnBindings>()};
   SegmentOptions options_{};
   Segment::Ptr segment_;
 };
@@ -1230,7 +1230,7 @@ TEST_P(ForwardFilterReadTest, LongLikeSubstringFallsBackAndRecovers) {
 }
 
 TEST(ForwardColumnBindingsTest, RebindingAndClearingReleaseOldSnapshots) {
-  sqlengine::StileColumnBindings bindings;
+  sqlengine::ForwardColumnBindings bindings;
   const auto field = arrow::field("value", arrow::int32());
   auto first = arrow::MakeArrayFromScalar(arrow::Int32Scalar(1), 3);
   ASSERT_TRUE(first.ok());
@@ -1264,6 +1264,31 @@ TEST(ForwardColumnBindingsTest, RebindingAndClearingReleaseOldSnapshots) {
   bindings.clear();
   EXPECT_TRUE(new_index.expired());
   EXPECT_TRUE(snapshot.expired());
+}
+
+TEST_P(IpcForwardFilterReadTest, ChoosesEvaluatorWithoutSharedBindings) {
+  ASSERT_NO_FATAL_FAILURE(create(24));
+  ASSERT_NO_FATAL_FAILURE(reopen_persisted());
+  auto info = std::make_shared<sqlengine::QueryInfo>();
+  info->add_forward_filter_schema_ptr("i32", schema_->get_field("i32"));
+  const auto value = cp::field_ref("i32");
+  const auto zero = cp::literal(int32_t{0});
+  sqlengine::DocFilter candidate(
+      segment_, info, nullptr,
+      std::make_unique<cp::Expression>(cp::call("less", {value, zero})));
+  ASSERT_TRUE(candidate.compute_filter().ok());
+  ASSERT_TRUE(uses_stile(candidate));
+  EXPECT_FALSE(candidate.is_filtered(1));
+  EXPECT_TRUE(candidate.is_filtered(2));
+
+  // Addition requires the Arrow evaluator, including when binding locally.
+  replace_expression(candidate,
+                     cp::call("less", {cp::call("add", {value, zero}), zero}));
+  ASSERT_TRUE(candidate.compute_filter().ok());
+  EXPECT_FALSE(uses_stile(candidate));
+  EXPECT_FALSE(candidate.is_filtered(1));
+  EXPECT_TRUE(candidate.is_filtered(2));
+  EXPECT_TRUE(candidate.is_filtered(0));  // NULL
 }
 
 TEST_P(IpcForwardFilterReadTest, ConcurrentPredicatesShareStileColumns) {
@@ -1676,8 +1701,7 @@ TEST_P(ForwardFilterReadTest, SealedDeletionMatchesSegmentFilter) {
     ASSERT_NE(live, nullptr);
     auto filtered = filter({"i32"}, cp::literal(true));
     auto info = std::make_shared<sqlengine::QueryInfo>();
-    sqlengine::DocFilter unfiltered(segment_, info, nullptr, nullptr,
-                                    forward_bindings_);
+    sqlengine::DocFilter unfiltered(segment_, info, nullptr, nullptr);
     ASSERT_TRUE(filtered->compute_filter().ok());
     ASSERT_TRUE(unfiltered.compute_filter().ok());
     // Sealed IPC replaces the locked segment lookup; Parquet keeps it.
@@ -1730,15 +1754,14 @@ TEST_P(ForwardFilterReadTest, BindFailureAndUnfilteredDeletionRemainUnchanged) {
                                               schema_->get_field("i32"));
   auto missing = std::make_unique<sqlengine::DocFilter>(
       segment_, missing_info, nullptr,
-      std::make_unique<cp::Expression>(cp::literal(true)), forward_bindings_);
+      std::make_unique<cp::Expression>(cp::literal(true)));
   auto status = missing->compute_filter();
   EXPECT_FALSE(status.ok());
   EXPECT_NE(status.message().find("Prepare forward read failed"),
             std::string::npos);
   EXPECT_TRUE(missing->is_filtered(1));
   auto info = std::make_shared<sqlengine::QueryInfo>();
-  sqlengine::DocFilter unfiltered(segment_, info, nullptr, nullptr,
-                                  forward_bindings_);
+  sqlengine::DocFilter unfiltered(segment_, info, nullptr, nullptr);
   ASSERT_TRUE(unfiltered.compute_filter().ok());
   EXPECT_FALSE(unfiltered.is_filtered(1));
   EXPECT_TRUE(unfiltered.is_filtered(7));

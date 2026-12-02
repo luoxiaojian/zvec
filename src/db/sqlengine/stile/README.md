@@ -9,8 +9,8 @@ Stile 是一个只依赖 Arrow 和 C++ 标准库的候选行谓词解释器，�
 | 接口 | 用途 |
 | --- | --- |
 | `Initialize()` | 初始化 Arrow compute、记录内置函数身份并预热 LIKE；在绑定表达式和启动独立 Arrow LIKE 工作线程前调用 |
-| `ColumnIndex` | 为单列建立行号到 chunk 的定位信息，持有原始数组及缓冲区；不复制列值 |
-| `TableIndex::Make()` | 从 Arrow Table 或等长的 `ColumnIndex` 集合构造带 schema 的读取索引 |
+| `ColumnIndex` | 记录非空 chunk 的结束行和缓冲区地址，将候选行号定位到原始 Arrow 列值 |
+| `TableIndex::Make()` | 将 Arrow Table 或各等长列的分块定位信息按 schema 组合，供表达式绑定 |
 | `Predicate::Compile()` | 将绑定到该 schema 的 boolean 表达式编译为谓词；返回 `arrow::Result` |
 | `Predicate::matches(row)` | 仅在结果为 true 时返回 true；false、NULL、越界行均返回 false |
 | `Predicate::evaluate(row)` | 返回 `Truth::kTrue`、`kFalse` 或 `kNull`；调用方必须保证行号合法 |
@@ -104,10 +104,10 @@ int main() {
 
 实现位于 [`planner/doc_filter.cc`](../planner/doc_filter.cc)，流程如下：
 
-1. 查询规划器决定是否形成 single-stage 的 per-candidate forward 表达式。
-2. `DocFilter::compute_filter()` 捕获 forward 读取状态，初始化模块、绑定表达式并检查根类型。
-3. 对 sealed IPC，查询层从 `ForwardReadView` 取得 Arrow 的 `Field`、`ChunkedArray` 和行数，绑定到 Stile 的 `ColumnIndex`。虚拟行号只需字段和行数。每个打开的 Collection 在 SQL 引擎内复用同一 segment、同一列快照的索引；每次查询按投影组合索引并编译谓词。DDL 或压缩发布新数据时，查询层释放缓存，已准备的谓词通过自己的引用持有原 Arrow 缓冲区。
-4. 候选过滤调用 `matches()`；删除、倒排等其他过滤仍由 `DocFilter` 组合处理。
+1. 查询规划器按原有规则选择是否使用逐候选正排过滤。
+2. 向量或全文召回节点准备检索时调用 `DocFilter::compute_filter()`。过滤器捕获 forward 读取状态，将表达式绑定到对应的 Arrow schema，并检查根类型。
+3. 对 sealed IPC，过滤器将 `ForwardReadView` 的 Arrow `Field`、`ChunkedArray` 和行数绑定到 Stile。虚拟行号只需字段和行数。SQL 引擎通过 `QueryInfo` 提供可选的缓存，让同一 Collection 的查询复用各列的 chunk 边界和缓冲区地址。每个过滤器单独编译并持有自己的谓词。DDL 换列或压缩释放缓存后，已准备的谓词仍持有原 Arrow 缓冲区。
+4. 编译成功后，过滤器对各候选行调用 `matches()`。遇到不支持的表达式或超出编译预算时，过滤器使用已绑定的 Arrow 表达式求值。删除和倒排等条件仍由 `DocFilter` 组合处理。
 
 writing/memory、Parquet 等没有 owning view 的路径继续使用 locked fetch；不支持的 sealed IPC 表达式继续从 view 读取并交给 Arrow。bitmap 与倒排执行路径保持原有行为。优化器是否选择 single-stage 与表达式本身是否可编译是两回事，例如 LIKE、IN、EQ 等不能仅凭解释器能力推断其普通 SQL 执行路径。
 
