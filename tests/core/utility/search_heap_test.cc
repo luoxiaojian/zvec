@@ -64,20 +64,58 @@ TEST(SearchHeap, ExportsLinearPoolWithoutMaterializingTopk) {
   });
 }
 
-TEST(SearchHeap, SelectsPoolBackendFromCpuFeatures) {
+TEST(SearchHeap, SelectsGraphPoolAtWindowBoundaries) {
   SearchHeap heap;
-  heap.reset_pool(4, 8);
-  const bool expect_block = ailego::internal::CpuFeatures::static_flags_.AVX2;
+  for (size_t capacity : {4, 128, 129, 98304, 98305}) {
+    SCOPED_TRACE(capacity);
+    heap.reset_pool(capacity, 8);
+    const auto backend = select_graph_beam(capacity);
+    heap.dispatch([&](auto &active) {
+      using Heap = std::decay_t<decltype(active)>;
+      EXPECT_EQ(backend == GraphBeamBackend::LinearPool,
+                (std::is_same_v<Heap, LinearPool<float>>));
+      EXPECT_EQ(backend == GraphBeamBackend::BlockHeap,
+                (std::is_same_v<Heap, BlockHeap>));
+      EXPECT_EQ(backend == GraphBeamBackend::Portable,
+                (std::is_same_v<Heap, PortableBeam>));
+      EXPECT_EQ(backend == GraphBeamBackend::Radix,
+                (std::is_same_v<Heap, RadixBeam>));
+#if defined(ZVEC_GRAPH_BEAM_AVX512)
+      EXPECT_EQ(backend == GraphBeamBackend::Flat,
+                (std::is_same_v<Heap, FlatBeam>));
+      EXPECT_EQ(backend == GraphBeamBackend::Block,
+                (std::is_same_v<Heap, BlockBeam>));
+#endif
+      EXPECT_EQ(capacity, SearchHeap::capacity(active));
+      EXPECT_EQ(0U, static_cast<size_t>(active.size()));
+    });
+  }
+}
 
-  heap.dispatch([&](auto &active) {
-    using Heap = std::decay_t<decltype(active)>;
-    EXPECT_EQ(expect_block, (std::is_same_v<Heap, BlockHeap>));
-    EXPECT_EQ(!expect_block, (std::is_same_v<Heap, LinearPool<float>>));
-    EXPECT_EQ(0, active.size());
-  });
-
-  heap.reset_pool(2, 8);
-  EXPECT_EQ(0U, heap.size());
+TEST(SearchHeap, ExportsExpandedGraphCandidatesAndStopsAtCallbackLimit) {
+  SearchHeap heap;
+  for (size_t capacity : {4, 160}) {
+    heap.reset_pool(capacity, 3);
+    const uint32_t ids[] = {30, 10, 20};
+    const float distances[] = {3.0f, 1.0f, 2.0f};
+    heap.dispatch([&](auto &active) {
+      using Heap = std::decay_t<decltype(active)>;
+      if constexpr (!std::is_same_v<Heap, TopkHeap>) {
+        active.push_block(distances, ids, 3);
+        ASSERT_TRUE(active.has_next());
+        EXPECT_EQ(10U, static_cast<uint32_t>(active.pop()));
+      }
+    });
+    std::vector<uint32_t> visited;
+    heap.for_each_sorted(3, [&](uint32_t id, float score) {
+      visited.push_back(id);
+      EXPECT_FLOAT_EQ(static_cast<float>(id) / 10, score);
+      return visited.size() < 2;
+    });
+    EXPECT_EQ((std::vector<uint32_t>{10, 20}), visited);
+    heap.clear();
+    EXPECT_EQ(0U, heap.size());
+  }
 }
 
 }  // namespace

@@ -1,0 +1,211 @@
+// Copyright 2026-present the zvec project
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+#include "utility/graph_beam.h"
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <initializer_list>
+#include <limits>
+#include <random>
+#include <vector>
+#include <gtest/gtest.h>
+#include "utility/portable_beam.h"
+#include "utility/radix_beam.h"
+
+namespace zvec {
+namespace core {
+namespace {
+
+struct Candidate {
+  uint32_t id;
+  float score;
+  bool expanded;
+};
+
+class ReferencePool {
+ public:
+  explicit ReferencePool(size_t capacity) : capacity_(capacity) {}
+
+  void insert(uint32_t id, float score) {
+    if (std::isnan(score)) return;
+    auto pos = std::lower_bound(
+        rows_.begin(), rows_.end(), score,
+        [](const Candidate &row, float key) { return row.score < key; });
+    rows_.insert(pos, {id, score, false});
+    if (rows_.size() > capacity_) rows_.pop_back();
+  }
+
+  uint32_t next() const {
+    for (const auto &row : rows_) {
+      if (!row.expanded) return row.id;
+    }
+    return UINT32_MAX;
+  }
+
+  uint32_t pop() {
+    for (auto &row : rows_) {
+      if (!row.expanded) {
+        row.expanded = true;
+        return row.id;
+      }
+    }
+    return UINT32_MAX;
+  }
+
+  const std::vector<Candidate> &rows() const {
+    return rows_;
+  }
+
+ private:
+  size_t capacity_;
+  std::vector<Candidate> rows_;
+};
+
+template <typename Pool>
+void check_results(const Pool &pool, const ReferencePool &ref, size_t count) {
+  size_t seen = 0;
+  pool.for_each_sorted(count, [&](uint32_t id, float score) {
+    if (seen >= ref.rows().size()) {
+      ADD_FAILURE() << "sorted traversal exceeded the retained size";
+      return false;
+    }
+    const auto &expected = ref.rows()[seen++];
+    EXPECT_EQ(expected.id, id);
+    EXPECT_EQ(expected.score, score);
+    EXPECT_EQ(std::signbit(expected.score), std::signbit(score));
+    return true;
+  });
+  EXPECT_EQ(std::min(count, ref.rows().size()), seen);
+}
+
+template <typename Pool, typename Push>
+void check_pool(Pool &pool, std::initializer_list<int> capacities, Push push) {
+  constexpr auto infinity = std::numeric_limits<float>::infinity();
+  std::mt19937 rng(934);
+  for (int capacity : capacities) {
+    SCOPED_TRACE(capacity);
+    pool.reset(capacity, 8);
+    EXPECT_EQ(capacity, pool.capacity());
+    ReferencePool ref(capacity);
+    // Larger windows fill across many leaf splits. Other rounds exercise
+    // rewinding after pop and blocks larger than the allocation hint.
+    const int rounds = 20 + capacity / 8;
+    for (int round = 0; round < rounds; ++round) {
+      SCOPED_TRACE(round);
+      const size_t count = (round * 17) % 71;
+      std::vector<float> scores;
+      std::vector<uint32_t> ids;
+      for (size_t i = 0; i < count; ++i) {
+        const uint32_t id = i == 0 ? uint32_t{0x7fffffff} : rng() % 211;
+        // Starting at +infinity distinguishes an empty slot from a real
+        // maximum and tests equal scores spanning block boundaries.
+        float score =
+            round < 4 ? infinity : static_cast<int>(rng() % 257) - 128;
+        if (round >= 4) {
+          switch (rng() % 31) {
+            case 0:
+              score = std::numeric_limits<float>::quiet_NaN();
+              break;
+            case 1:
+              score = infinity;
+              break;
+            case 2:
+              score = -infinity;
+              break;
+            case 3:
+              score = std::numeric_limits<float>::max();
+              break;
+            case 4:
+              score = -0.0f;
+              break;
+            case 5:
+              score = 0.0f;
+              break;
+          }
+        }
+        scores.push_back(score);
+        ids.push_back(id);
+        ref.insert(id, score);
+      }
+      push(pool, scores.data(), ids.data(), static_cast<int>(count));
+      ASSERT_EQ(ref.rows().size(), static_cast<size_t>(pool.size()));
+      check_results(pool, ref, 9);
+      for (int i = 0; i < 3; ++i) {
+        ASSERT_EQ(ref.next() != UINT32_MAX, pool.has_next());
+        if (!pool.has_next()) break;
+        const uint32_t expected = ref.pop();
+        if (i == 0) {
+          uint32_t next = 42;
+          EXPECT_EQ(expected, pool.pop_with_next(&next));
+          EXPECT_EQ(ref.next(), next);
+        } else if (i == 1) {
+          EXPECT_EQ(expected, pool.pop_with_next(nullptr));
+        } else {
+          EXPECT_EQ(expected, pool.pop());
+        }
+      }
+    }
+    check_results(pool, ref, static_cast<size_t>(capacity) + 1);
+    size_t seen = 0;
+    pool.for_each_sorted(pool.size(),
+                         [&](uint32_t, float) { return ++seen < 2; });
+    EXPECT_EQ(std::min<size_t>(2, ref.rows().size()), seen);
+    while (ref.next() != UINT32_MAX) {
+      ASSERT_TRUE(pool.has_next());
+      EXPECT_EQ(ref.pop(), pool.pop());
+    }
+    EXPECT_FALSE(pool.has_next());
+  }
+}
+
+const auto push_batch = [](auto &pool, const float *scores, const uint32_t *ids,
+                           int count) { pool.push_block(scores, ids, count); };
+
+TEST(GraphBeam, Portable) {
+  PortableBeam pool;
+  check_pool(pool, {0, 1, 15, 16, 17, 96, 128, 1024, 2}, push_batch);
+}
+
+TEST(GraphBeam, Radix) {
+  RadixBeam pool;
+  check_pool(pool, {0, 1, 15, 16, 17, 128, 1024, 2}, push_batch);
+}
+
+#if defined(ZVEC_GRAPH_BEAM_AVX512)
+const auto push_filtered_batch = [](auto &pool, const float *scores,
+                                    const uint32_t *ids, int count) {
+  pool.push_filtered_block(scores, ids, count);
+};
+
+TEST(GraphBeam, Flat) {
+  if (!graph_beam_available()) GTEST_SKIP();
+  FlatBeam pool;
+  const auto capacities = {0, 1, 15, 16, 17, 127, 128, 2};
+  check_pool(pool, capacities, push_batch);
+  check_pool(pool, capacities, push_filtered_batch);
+}
+
+TEST(GraphBeam, Block) {
+  if (!graph_beam_available()) GTEST_SKIP();
+  BlockBeam pool;
+  const auto capacities = {0, 16, 129, 1023, 1024, 4096, 2};
+  check_pool(pool, capacities, push_batch);
+  check_pool(pool, capacities, push_filtered_batch);
+}
+#endif
+
+}  // namespace
+}  // namespace core
+}  // namespace zvec

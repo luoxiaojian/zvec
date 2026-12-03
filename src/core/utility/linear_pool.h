@@ -119,8 +119,9 @@ struct LinearPool {
     size_ = cur_ = 0;
     ef_ = capacity;
     capacity_ = capacity;
-    if (data_.size() < static_cast<size_t>(capacity + 1)) {
-      data_.resize(capacity + 1);
+    const size_t required = static_cast<size_t>(capacity) + 1;
+    if (data_.size() < required) {
+      data_.resize(required);
     }
   }
 
