@@ -3,7 +3,7 @@
 
 #include "graph_beam_avx2.h"
 
-#if defined(ZVEC_GRAPH_BEAM_X86)
+#if defined(ZVEC_GRAPH_BEAM_HAVE_AVX2)
 #include <immintrin.h>
 #include <array>
 
@@ -25,9 +25,8 @@ constexpr auto insertion_shuffles() {
 }
 alignas(32) constexpr auto kInsertionShuffles = insertion_shuffles();
 
-ZVEC_GRAPH_BEAM_AVX2_TARGET inline void insert_lanes(__m256 &scores,
-                                                     __m256 &ids, unsigned pos,
-                                                     __m256 score, __m256 id) {
+inline void insert_lanes(__m256 &scores, __m256 &ids, unsigned pos,
+                         __m256 score, __m256 id) {
   const __m256i shuffle = _mm256_load_si256(
       reinterpret_cast<const __m256i *>(kInsertionShuffles[pos].data()));
   const __m256 mask = _mm256_castsi256_ps(shuffle);
@@ -38,19 +37,17 @@ ZVEC_GRAPH_BEAM_AVX2_TARGET inline void insert_lanes(__m256 &scores,
   ids = _mm256_blendv_ps(_mm256_castsi256_ps(moved), id, mask);
 }
 
-ZVEC_GRAPH_BEAM_AVX2_TARGET inline __m256 load_ids(const uint32_t *ids) {
+inline __m256 load_ids(const uint32_t *ids) {
   return _mm256_castsi256_ps(
       _mm256_load_si256(reinterpret_cast<const __m256i *>(ids)));
 }
-ZVEC_GRAPH_BEAM_AVX2_TARGET inline void store_ids(uint32_t *ids,
-                                                  __m256 values) {
+inline void store_ids(uint32_t *ids, __m256 values) {
   _mm256_store_si256(reinterpret_cast<__m256i *>(ids),
                      _mm256_castps_si256(values));
 }
 
-ZVEC_GRAPH_BEAM_AVX2_TARGET inline void insert_half(float *scores,
-                                                    uint32_t *ids, unsigned pos,
-                                                    __m256 value, __m256 id) {
+inline void insert_half(float *scores, uint32_t *ids, unsigned pos,
+                        __m256 value, __m256 id) {
   __m256 values = _mm256_load_ps(scores);
   __m256 keys = load_ids(ids);
   insert_lanes(values, keys, pos, value, id);
@@ -59,15 +56,14 @@ ZVEC_GRAPH_BEAM_AVX2_TARGET inline void insert_half(float *scores,
 }
 
 // Shift right one slot, carrying the preceding group's last lane into lane 0.
-ZVEC_GRAPH_BEAM_AVX2_TARGET inline __m256 shift_group(__m256 left,
-                                                      __m256 right) {
+inline __m256 shift_group(__m256 left, __m256 right) {
   const __m256 middle = _mm256_permute2f128_ps(left, right, 0x21);
   return _mm256_castsi256_ps(_mm256_alignr_epi8(
       _mm256_castps_si256(right), _mm256_castps_si256(middle), 12));
 }
 
-ZVEC_GRAPH_BEAM_AVX2_TARGET inline unsigned qualifying_lanes(
-    const float *scores, unsigned count, __m256 bound) {
+inline unsigned qualifying_lanes(const float *scores, unsigned count,
+                                 __m256 bound) {
   if (count == kLanes) {
     return _mm256_movemask_ps(
         _mm256_cmp_ps(_mm256_loadu_ps(scores), bound, _CMP_LE_OQ));
@@ -80,9 +76,9 @@ ZVEC_GRAPH_BEAM_AVX2_TARGET inline unsigned qualifying_lanes(
 }
 
 template <unsigned Index, unsigned Groups>
-ZVEC_GRAPH_BEAM_AVX2_TARGET __attribute__((always_inline)) inline unsigned
-insert_group(__m256 (&scores)[Groups], __m256 (&ids)[Groups], __m256 score,
-             __m256 id) {
+ailego_force_inline unsigned insert_group(__m256 (&scores)[Groups],
+                                          __m256 (&ids)[Groups], __m256 score,
+                                          __m256 id) {
   const unsigned lower =
       _mm256_movemask_ps(_mm256_cmp_ps(scores[Index], score, _CMP_LT_OQ));
   if (lower == 0xff) {
@@ -91,7 +87,9 @@ insert_group(__m256 (&scores)[Groups], __m256 (&ids)[Groups], __m256 score,
     return kLanes * Groups;
   }
   const unsigned pos = ailego_ctz32(lower + 1);
+#if defined(__GNUC__) || defined(__clang__)
 #pragma GCC unroll 8
+#endif
   for (unsigned group = Groups - 1; group > Index; --group) {
     scores[group] = shift_group(scores[group - 1], scores[group]);
     ids[group] = shift_group(ids[group - 1], ids[group]);
@@ -100,16 +98,14 @@ insert_group(__m256 (&scores)[Groups], __m256 (&ids)[Groups], __m256 score,
   return kLanes * Index + pos;
 }
 
-ZVEC_GRAPH_BEAM_AVX2_TARGET inline unsigned lanes_before(const float *keys,
-                                                         __m256 score) {
+inline unsigned lanes_before(const float *keys, __m256 score) {
   return _mm256_movemask_ps(
       _mm256_cmp_ps(_mm256_loadu_ps(keys), score, _CMP_LT_OQ));
 }
 
 }  // namespace
 
-ZVEC_GRAPH_BEAM_AVX2_TARGET void FlatBeamAvx2::insert_qualified(uint32_t id,
-                                                                float score) {
+void FlatBeamAvx2::insert_qualified(uint32_t id, float score) {
   auto &storage = *state_.storage;
   unsigned group = 0;
   while (group + 1 < state_.blocks &&
@@ -143,8 +139,8 @@ ZVEC_GRAPH_BEAM_AVX2_TARGET void FlatBeamAvx2::insert_qualified(uint32_t id,
 }
 
 template <unsigned Groups>
-ZVEC_GRAPH_BEAM_AVX2_TARGET void FlatBeamAvx2::push_registers(
-    const float *scores, const uint32_t *ids, int32_t count) {
+void FlatBeamAvx2::push_registers(const float *scores, const uint32_t *ids,
+                                  int32_t count) {
   const __m256 bound = _mm256_set1_ps(top_dist());
   // Delay loading the retained pool until the first qualifying candidate.
   unsigned width, mask;
@@ -159,7 +155,9 @@ ZVEC_GRAPH_BEAM_AVX2_TARGET void FlatBeamAvx2::push_registers(
   if (!mask) return;
   auto &storage = *state_.storage;
   __m256 values[Groups], keys[Groups];
+#if defined(__GNUC__) || defined(__clang__)
 #pragma GCC unroll 8
+#endif
   for (unsigned g = 0; g < Groups; ++g) {
     values[g] = _mm256_load_ps(storage.scores + kLanes * g);
     keys[g] = load_ids(storage.ids + kLanes * g);
@@ -183,7 +181,9 @@ ZVEC_GRAPH_BEAM_AVX2_TARGET void FlatBeamAvx2::push_registers(
     width = std::min<int32_t>(kLanes, count);
     mask = qualifying_lanes(scores, width, bound);
   }
+#if defined(__GNUC__) || defined(__clang__)
 #pragma GCC unroll 8
+#endif
   for (unsigned g = 0; g < Groups; ++g) {
     _mm256_store_ps(storage.scores + kLanes * g, values[g]);
     store_ids(storage.ids + kLanes * g, keys[g]);
@@ -192,9 +192,8 @@ ZVEC_GRAPH_BEAM_AVX2_TARGET void FlatBeamAvx2::push_registers(
   state_.cursor = cursor;
 }
 
-ZVEC_GRAPH_BEAM_AVX2_TARGET void FlatBeamAvx2::push_window(const float *scores,
-                                                           const uint32_t *ids,
-                                                           int32_t count) {
+void FlatBeamAvx2::push_window(const float *scores, const uint32_t *ids,
+                               int32_t count) {
   if (state_.blocks == 1) return push_registers<1>(scores, ids, count);
   if (state_.blocks == 2) return push_registers<2>(scores, ids, count);
   if (state_.blocks == 3) return push_registers<3>(scores, ids, count);
@@ -205,8 +204,8 @@ ZVEC_GRAPH_BEAM_AVX2_TARGET void FlatBeamAvx2::push_window(const float *scores,
   return push_registers<8>(scores, ids, count);
 }
 
-ZVEC_GRAPH_BEAM_AVX2_TARGET void FlatBeamAvx2::push_filtered_block(
-    const float *scores, const uint32_t *ids, int32_t count) {
+void FlatBeamAvx2::push_filtered_block(const float *scores, const uint32_t *ids,
+                                       int32_t count) {
   if (!state_.capacity || count <= 0) return;
   // Eight YMM register pairs cover 64 rows. Wider windows use the in-memory
   // insertion path so batches don't repeatedly spill the entire retained pool.
@@ -237,8 +236,7 @@ ZVEC_GRAPH_BEAM_AVX2_TARGET void FlatBeamAvx2::push_filtered_block(
   }
 }
 
-ZVEC_GRAPH_BEAM_AVX2_TARGET inline unsigned BlockBeamAvx2::find_block(
-    float score) const {
+inline unsigned BlockBeamAvx2::find_block(float score) const {
   unsigned first = 0;
   unsigned groups = (count_ + kLanes - 1) / kLanes;
   const unsigned limit = capacity_ >= kGroupedLookupMinCapacity ? kLanes : 1;
@@ -260,9 +258,7 @@ ZVEC_GRAPH_BEAM_AVX2_TARGET inline unsigned BlockBeamAvx2::find_block(
 }
 
 
-ZVEC_GRAPH_BEAM_AVX2_TARGET inline void BlockBeamAvx2::insert_at(unsigned index,
-                                                                 uint32_t id,
-                                                                 float score) {
+inline void BlockBeamAvx2::insert_at(unsigned index, uint32_t id, float score) {
   Block &leaf = *order_[index];
   const __m256 value = _mm256_set1_ps(score);
   const __m256 key = _mm256_castsi256_ps(_mm256_set1_epi32(id));
@@ -286,8 +282,7 @@ ZVEC_GRAPH_BEAM_AVX2_TARGET inline void BlockBeamAvx2::insert_at(unsigned index,
   record_insert(leaf, index, 1u << pos, score);
 }
 
-ZVEC_GRAPH_BEAM_AVX2_TARGET inline unsigned BlockBeamAvx2::insert_slot(
-    float score) {
+inline unsigned BlockBeamAvx2::insert_slot(float score) {
   unsigned index = find_block(score);
   if (order_[index]->size == kWidth) {
     split(index);
@@ -296,8 +291,7 @@ ZVEC_GRAPH_BEAM_AVX2_TARGET inline unsigned BlockBeamAvx2::insert_slot(
   return index;
 }
 
-ZVEC_GRAPH_BEAM_AVX2_TARGET void BlockBeamAvx2::insert_qualified(uint32_t id,
-                                                                 float score) {
+void BlockBeamAvx2::insert_qualified(uint32_t id, float score) {
   if (size_ == capacity_)
     remove_worst();
   else
@@ -305,8 +299,8 @@ ZVEC_GRAPH_BEAM_AVX2_TARGET void BlockBeamAvx2::insert_qualified(uint32_t id,
   insert_at(insert_slot(score), id, score);
 }
 
-ZVEC_GRAPH_BEAM_AVX2_TARGET void BlockBeamAvx2::push_filtered_block(
-    const float *scores, const uint32_t *ids, int32_t count) {
+void BlockBeamAvx2::push_filtered_block(const float *scores,
+                                        const uint32_t *ids, int32_t count) {
   if (!capacity_ || count <= 0) return;
   for (int32_t first = 0; first < count;) {
     const unsigned width = std::min<int32_t>(kLanes, count - first);
@@ -366,4 +360,4 @@ ZVEC_GRAPH_BEAM_AVX2_TARGET void BlockBeamAvx2::push_filtered_block(
 }
 
 }  // namespace zvec::core
-#endif  // ZVEC_GRAPH_BEAM_X86
+#endif  // ZVEC_GRAPH_BEAM_HAVE_AVX2

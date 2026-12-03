@@ -12,8 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 #include "utility/search_heap.h"
+#include <cstdlib>
+#include <string_view>
 #include <type_traits>
 #include <vector>
+#include <ailego/internal/cpu_features.h>
 #include <gtest/gtest.h>
 
 namespace zvec::core {
@@ -80,13 +83,13 @@ TEST(SearchHeap, SelectsGraphPoolAtWindowBoundaries) {
                 (std::is_same_v<Heap, PortableBeam>));
       EXPECT_EQ(backend == GraphBeamBackend::Radix,
                 (std::is_same_v<Heap, RadixBeam>));
-#if defined(ZVEC_GRAPH_BEAM_AVX512)
+#if defined(ZVEC_GRAPH_BEAM_HAVE_AVX512)
       EXPECT_EQ(backend == GraphBeamBackend::Flat,
                 (std::is_same_v<Heap, FlatBeam>));
       EXPECT_EQ(backend == GraphBeamBackend::Block,
                 (std::is_same_v<Heap, BlockBeam>));
 #endif
-#if defined(ZVEC_GRAPH_BEAM_X86)
+#if defined(ZVEC_GRAPH_BEAM_HAVE_AVX2)
       EXPECT_EQ(backend == GraphBeamBackend::FlatAvx2,
                 (std::is_same_v<Heap, FlatBeamAvx2>));
       EXPECT_EQ(backend == GraphBeamBackend::BlockAvx2,
@@ -166,6 +169,59 @@ TEST(SearchHeap, ExportsExpandedGraphCandidatesAndStopsAtCallbackLimit) {
     heap.clear();
     EXPECT_EQ(0U, heap.size());
   }
+}
+
+// Run the same release binary under each CPU profile. An explicit expectation
+// makes a missing kernel or an unexpected fallback fail the test.
+template <typename ExpectedBeam>
+void exercise_selected_beam(size_t capacity) {
+  SCOPED_TRACE(capacity);
+  SearchHeap heap;
+  heap.reset_pool(capacity, 16);
+  heap.dispatch([&](auto &active) {
+    if constexpr (std::is_same_v<std::decay_t<decltype(active)>,
+                                 ExpectedBeam>) {
+      const float scores[] = {9, 6, 8, 7, 0, 3, 2, 5, 4, 1};
+      const uint32_t ids[] = {19, 16, 18, 17, 10, 13, 12, 15, 14, 11};
+      active.push_block(scores, ids, 10);
+      uint32_t next = 0;
+      EXPECT_EQ(10U, active.pop_with_next(&next));
+      EXPECT_EQ(11U, next);
+    } else {
+      FAIL() << "The query selected an unexpected graph beam";
+    }
+  });
+  size_t retained = 0;
+  heap.for_each_sorted(10, [&](uint32_t id, float score) {
+    EXPECT_EQ(10U + retained, id);
+    EXPECT_FLOAT_EQ(static_cast<float>(retained), score);
+    ++retained;
+    return true;
+  });
+  EXPECT_EQ(10U, retained);
+}
+
+TEST(SearchHeap, ExecutesBeamForExpectedCpu) {
+  const char *expected = std::getenv("ZVEC_TEST_EXPECT_BEAM_ISA");
+  if (!expected) GTEST_SKIP() << "Requires an explicit target CPU profile";
+#if defined(ZVEC_GRAPH_BEAM_HAVE_AVX2) && defined(ZVEC_GRAPH_BEAM_HAVE_AVX512)
+  const auto &cpu = ailego::internal::CpuFeatures::static_flags_;
+  const std::string_view profile(expected);
+  ASSERT_TRUE(cpu.AVX2);
+  if (profile == "AVX2") {
+    ASSERT_FALSE(cpu.AVX512F);
+    exercise_selected_beam<FlatBeamAvx2>(64);
+    exercise_selected_beam<BlockBeamAvx2>(96);
+  } else if (profile == "AVX512") {
+    ASSERT_TRUE(cpu.AVX512F);
+    exercise_selected_beam<FlatBeam>(96);
+    exercise_selected_beam<BlockBeam>(129);
+  } else {
+    FAIL() << "Unknown target CPU profile: " << expected;
+  }
+#else
+  FAIL() << "The release under test must contain both x86 beam kernels";
+#endif
 }
 
 }  // namespace

@@ -258,6 +258,7 @@ endif()
 message(STATUS "USE_OSS_MIRROR:${USE_OSS_MIRROR}")
 
 cc_directory(thirdparty)
+include_directories("${PROJECT_BINARY_DIR}/src/generated")
 cc_directories(src)
 
 if(BUILD_CPP_EXAMPLES)

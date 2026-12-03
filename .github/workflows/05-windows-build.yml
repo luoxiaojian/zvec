@@ -175,6 +175,19 @@ jobs:
           cmake --build . --target unittest --config Release --parallel $env:NPROC
         shell: powershell
 
+      - name: Run the same graph beam binary on Haswell and Skylake Server
+        if: matrix.platform == 'windows-2022'
+        run: |
+          $sde = Join-Path $env:RUNNER_TEMP "sde-external-10.13.1-2026-07-28-win\sde.exe"
+          $beamTest = Join-Path $env:GITHUB_WORKSPACE 'build/bin/search_heap_test.exe'
+          foreach ($profile in @(@('-hsw', 'AVX2'), @('-skx', 'AVX512'))) {
+            $cpu = $profile[0]
+            $env:ZVEC_TEST_EXPECT_BEAM_ISA = $profile[1]
+            & $sde $cpu -chip_check_image search_heap_test.exe -chip_check_image core_utility.dll -- $beamTest '--gtest_filter=SearchHeap.ExecutesBeamForExpectedCpu'
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+        shell: powershell
+
       - name: Show sccache statistics after tests
         if: always()
         continue-on-error: true

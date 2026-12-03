@@ -22,8 +22,8 @@
 #include <variant>
 #include <zvec/ailego/container/heap.h>
 #include "block_heap.h"
-#include "graph_beam.h"
 #include "graph_beam_avx2.h"
+#include "graph_beam_avx512.h"
 #include "graph_beam_neon.h"
 #include "graph_beam_policy.h"
 #include "linear_pool.h"
@@ -71,20 +71,23 @@ class SearchHeap {
   // using the same backend retain that backend's allocated storage.
   ailego_force_inline void reset_pool(size_t capacity, int32_t block_size) {
     switch (select_graph_beam(capacity)) {
-#if defined(ZVEC_GRAPH_BEAM_X86)
+#if defined(ZVEC_GRAPH_BEAM_HAVE_AVX512)
       case GraphBeamBackend::Flat:
         reset<FlatBeam>(capacity, block_size);
         break;
       case GraphBeamBackend::Block:
         reset<BlockBeam>(capacity, block_size);
         break;
+#endif
+#if defined(ZVEC_GRAPH_BEAM_HAVE_AVX2)
       case GraphBeamBackend::FlatAvx2:
         reset<FlatBeamAvx2>(capacity, block_size);
         break;
       case GraphBeamBackend::BlockAvx2:
         reset<BlockBeamAvx2>(capacity, block_size);
         break;
-#elif defined(ZVEC_GRAPH_BEAM_NEON)
+#endif
+#if defined(ZVEC_GRAPH_BEAM_NEON)
       case GraphBeamBackend::FlatNeon:
         reset<FlatBeamNeon>(capacity, block_size);
         break;
@@ -202,9 +205,13 @@ class SearchHeap {
   }
 
   std::variant<TopkHeap, LinearPool<float>, BlockHeap,
-#if defined(ZVEC_GRAPH_BEAM_X86)
-               FlatBeam, BlockBeam, FlatBeamAvx2, BlockBeamAvx2,
-#elif defined(ZVEC_GRAPH_BEAM_NEON)
+#if defined(ZVEC_GRAPH_BEAM_HAVE_AVX512)
+               FlatBeam, BlockBeam,
+#endif
+#if defined(ZVEC_GRAPH_BEAM_HAVE_AVX2)
+               FlatBeamAvx2, BlockBeamAvx2,
+#endif
+#if defined(ZVEC_GRAPH_BEAM_NEON)
                FlatBeamNeon, BlockBeamNeon,
 #endif
                PortableBeam, RadixBeam>

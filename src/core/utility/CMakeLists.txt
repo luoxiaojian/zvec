@@ -1,5 +1,8 @@
 include(${PROJECT_ROOT_DIR}/cmake/bazel.cmake)
 include(${PROJECT_ROOT_DIR}/cmake/option.cmake)
+include(${PROJECT_ROOT_DIR}/cmake/graph_beam.cmake)
+
+zvec_configure_graph_beams()
 
 if(NOT APPLE)
   set(CORE_UTILITY_LDFLAGS

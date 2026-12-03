@@ -22,7 +22,9 @@
 #include <vector>
 #include <gtest/gtest.h>
 #include "utility/graph_beam_avx2.h"
+#include "utility/graph_beam_avx512.h"
 #include "utility/graph_beam_neon.h"
+#include "utility/graph_beam_policy.h"
 #include "utility/portable_beam.h"
 #include "utility/radix_beam.h"
 
@@ -190,7 +192,8 @@ TEST(GraphBeam, Radix) {
   check_pool(pool, {0, 1, 15, 16, 17, 128, 1024, 2}, push_batch);
 }
 
-#if defined(ZVEC_GRAPH_BEAM_X86) || defined(ZVEC_GRAPH_BEAM_NEON)
+#if defined(ZVEC_GRAPH_BEAM_HAVE_AVX2) || \
+    defined(ZVEC_GRAPH_BEAM_HAVE_AVX512) || defined(ZVEC_GRAPH_BEAM_NEON)
 template <typename Pool>
 void check_simd_pool(std::initializer_list<int> capacities) {
   Pool pool;
@@ -208,7 +211,7 @@ constexpr std::initializer_list<int> kBlockCapacities = {0,    16,   65,   129,
                                                          1023, 1024, 4096, 2};
 #endif
 
-#if defined(ZVEC_GRAPH_BEAM_AVX512)
+#if defined(ZVEC_GRAPH_BEAM_HAVE_AVX512)
 TEST(GraphBeam, Flat) {
   if (!graph_beam_available()) GTEST_SKIP();
   check_simd_pool<FlatBeam>(kFlatCapacities);
@@ -220,7 +223,7 @@ TEST(GraphBeam, Block) {
 }
 #endif
 
-#if defined(ZVEC_GRAPH_BEAM_X86)
+#if defined(ZVEC_GRAPH_BEAM_HAVE_AVX2)
 TEST(GraphBeam, FlatAvx2) {
   if (!graph_beam_avx2_available()) GTEST_SKIP();
   check_simd_pool<FlatBeamAvx2>(kFlatCapacities);

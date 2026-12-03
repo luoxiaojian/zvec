@@ -12,14 +12,7 @@
 #include <utility>
 #include <vector>
 #include <zvec/ailego/internal/platform.h>
-#include "graph_beam_policy.h"
-
-#if (defined(__i386__) || defined(__x86_64__)) && \
-    (defined(__GNUC__) || defined(__clang__)) && !defined(_MSC_VER)
-#define ZVEC_GRAPH_BEAM_X86 1
-#define ZVEC_GRAPH_BEAM_AVX512 1
-#define ZVEC_GRAPH_BEAM_TARGET __attribute__((target("avx512f")))
-#endif
+#include "graph_beam_config.h"
 
 namespace zvec::core {
 
@@ -268,42 +261,5 @@ class BlockBeamStorage {
   std::vector<float> group_maxima_;
   unsigned capacity_{0}, size_{0}, count_{0}, cursor_{0};
 };
-
-#if defined(ZVEC_GRAPH_BEAM_AVX512)
-class FlatBeam : public GraphBeamOperations<FlatBeam>,
-                 public FlatBeamStorage<16> {
- public:
-  ZVEC_GRAPH_BEAM_TARGET void push_filtered_block(const float *scores,
-                                                  const uint32_t *ids,
-                                                  int32_t count);
-
- private:
-  friend class GraphBeamOperations<FlatBeam>;
-  ZVEC_GRAPH_BEAM_TARGET void insert_qualified(uint32_t id, float score);
-
-  template <unsigned Groups>
-  ZVEC_GRAPH_BEAM_TARGET void push_registers(const float *scores,
-                                             const uint32_t *ids,
-                                             int32_t count);
-  ZVEC_GRAPH_BEAM_TARGET void push_window(const float *scores,
-                                          const uint32_t *ids, int32_t count);
-};
-
-class BlockBeam : public GraphBeamOperations<BlockBeam>,
-                  public BlockBeamStorage<16> {
- public:
-  ZVEC_GRAPH_BEAM_TARGET void push_filtered_block(const float *scores,
-                                                  const uint32_t *ids,
-                                                  int32_t count);
-
- private:
-  friend class GraphBeamOperations<BlockBeam>;
-  ZVEC_GRAPH_BEAM_TARGET void insert_qualified(uint32_t id, float score);
-  ZVEC_GRAPH_BEAM_TARGET unsigned insert_slot(float score);
-  ZVEC_GRAPH_BEAM_TARGET void insert_at(unsigned index, uint32_t id,
-                                        float score);
-  ZVEC_GRAPH_BEAM_TARGET unsigned find_block(float score) const;
-};
-#endif  // ZVEC_GRAPH_BEAM_AVX512
 
 }  // namespace zvec::core
