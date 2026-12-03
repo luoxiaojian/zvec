@@ -12,14 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 //
-// This translation unit hosts the AVX2-accelerated push_block implementation
-// for BlockHeap. The build system compiles this .cc with an AVX2-capable
-// `-march` when the toolchain/host supports it (see src/core/CMakeLists.txt
-// and src/core/utility/CMakeLists.txt); otherwise the scalar fallback below
-// is used. Callers must still runtime-gate invocation on CpuFeatures::AVX2
-// because a binary compiled on an AVX2 host may be deployed on a lower-arch
-// machine, in which case the AVX2 code here would fault.
-
 #include "block_heap.h"
 #include <algorithm>
 #include <cstddef>

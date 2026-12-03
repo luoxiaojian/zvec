@@ -9,10 +9,8 @@ namespace zvec::core {
 enum class GraphBeamBackend {
   LinearPool,
   BlockHeap,
-  Portable,
   Flat,
   Block,
-  Radix,
   FlatAvx2,
   BlockAvx2,
   FlatNeon,

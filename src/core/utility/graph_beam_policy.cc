@@ -9,22 +9,11 @@
 namespace zvec::core {
 namespace {
 
-enum class Mode { AUTO, AVX2, NEON, LEGACY, PORTABLE, RADIX };
+enum class Mode { AUTO, AVX2, NEON, LEGACY };
 #if defined(ZVEC_GRAPH_BEAM_MODE)
 constexpr auto kMode = Mode::ZVEC_GRAPH_BEAM_MODE;
 #else
 constexpr auto kMode = Mode::AUTO;
-#endif
-
-#if defined(ZVEC_GRAPH_BEAM_HAVE_AVX2) || \
-    defined(ZVEC_GRAPH_BEAM_HAVE_AVX512) || defined(ZVEC_GRAPH_BEAM_NEON)
-inline GraphBeamBackend choose_layout(size_t capacity, size_t flat_limit,
-                                      size_t block_limit, GraphBeamBackend flat,
-                                      GraphBeamBackend block) {
-  if (capacity <= flat_limit) return flat;
-  if (capacity <= block_limit) return block;
-  return GraphBeamBackend::Radix;
-}
 #endif
 
 }  // namespace
@@ -54,31 +43,26 @@ bool graph_beam_neon_available() {
 }
 
 GraphBeamBackend select_graph_beam([[maybe_unused]] size_t capacity) {
-  if constexpr (kMode == Mode::PORTABLE) return GraphBeamBackend::Portable;
-  if constexpr (kMode == Mode::RADIX) return GraphBeamBackend::Radix;
-
 #if defined(ZVEC_GRAPH_BEAM_HAVE_AVX512)
-  if (kMode == Mode::AUTO && capacity && graph_beam_available()) {
-    return choose_layout(capacity, FlatBeam::kMaxCapacity,
-                         BlockBeam::kMaxCapacity, GraphBeamBackend::Flat,
-                         GraphBeamBackend::Block);
+  if (kMode == Mode::AUTO && capacity && capacity <= BlockBeam::kMaxCapacity &&
+      graph_beam_available()) {
+    return capacity <= FlatBeam::kMaxCapacity ? GraphBeamBackend::Flat
+                                              : GraphBeamBackend::Block;
   }
 #endif
 #if defined(ZVEC_GRAPH_BEAM_HAVE_AVX2)
   if ((kMode == Mode::AUTO || kMode == Mode::AVX2) && capacity &&
-      graph_beam_avx2_available()) {
+      capacity <= BlockBeamAvx2::kMaxCapacity && graph_beam_avx2_available()) {
     // Crossover measured on HNSW and Vamana queries.
-    return choose_layout(capacity, 64, BlockBeamAvx2::kMaxCapacity,
-                         GraphBeamBackend::FlatAvx2,
-                         GraphBeamBackend::BlockAvx2);
+    return capacity <= 64 ? GraphBeamBackend::FlatAvx2
+                          : GraphBeamBackend::BlockAvx2;
   }
 #endif
 #if defined(ZVEC_GRAPH_BEAM_NEON)
   if ((kMode == Mode::AUTO || kMode == Mode::NEON) && capacity &&
-      graph_beam_neon_available()) {
-    return choose_layout(
-        capacity, FlatBeamNeon::kMaxCapacity, BlockBeamNeon::kMaxCapacity,
-        GraphBeamBackend::FlatNeon, GraphBeamBackend::BlockNeon);
+      capacity <= BlockBeamNeon::kMaxCapacity && graph_beam_neon_available()) {
+    return capacity <= FlatBeamNeon::kMaxCapacity ? GraphBeamBackend::FlatNeon
+                                                  : GraphBeamBackend::BlockNeon;
   }
 #endif
   // The legacy BlockHeap remains available independently of the beam kernels.

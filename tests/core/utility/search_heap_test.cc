@@ -13,6 +13,7 @@
 // limitations under the License.
 #include "utility/search_heap.h"
 #include <cstdlib>
+#include <numeric>
 #include <string_view>
 #include <type_traits>
 #include <vector>
@@ -79,10 +80,6 @@ TEST(SearchHeap, SelectsGraphPoolAtWindowBoundaries) {
                 (std::is_same_v<Heap, LinearPool<float>>));
       EXPECT_EQ(backend == GraphBeamBackend::BlockHeap,
                 (std::is_same_v<Heap, BlockHeap>));
-      EXPECT_EQ(backend == GraphBeamBackend::Portable,
-                (std::is_same_v<Heap, PortableBeam>));
-      EXPECT_EQ(backend == GraphBeamBackend::Radix,
-                (std::is_same_v<Heap, RadixBeam>));
 #if defined(ZVEC_GRAPH_BEAM_HAVE_AVX512)
       EXPECT_EQ(backend == GraphBeamBackend::Flat,
                 (std::is_same_v<Heap, FlatBeam>));
@@ -132,12 +129,15 @@ TEST(SearchHeap, SimdPolicyUsesLayoutWithinItsWindow) {
   EXPECT_EQ(first, select_graph_beam(last_flat));
   EXPECT_EQ(block, select_graph_beam(last_flat + 1));
   EXPECT_EQ(block, select_graph_beam(98304));
-  EXPECT_EQ(Backend::Radix, select_graph_beam(98305));
+  EXPECT_EQ(
+      first == Backend::FlatNeon ? Backend::LinearPool : Backend::BlockHeap,
+      select_graph_beam(98305));
 }
 
 TEST(SearchHeap, ExportsExpandedGraphCandidatesAndStopsAtCallbackLimit) {
   SearchHeap heap;
-  for (size_t capacity : {4, 160}) {
+  for (size_t capacity : {4, 98304, 98305, 160}) {
+    SCOPED_TRACE(capacity);
     heap.reset_pool(capacity, 3);
     const uint32_t ids[] = {30, 10, 20};
     const float distances[] = {3.0f, 1.0f, 2.0f};
@@ -147,6 +147,13 @@ TEST(SearchHeap, ExportsExpandedGraphCandidatesAndStopsAtCallbackLimit) {
         active.push_block(distances, ids, 3);
         ASSERT_TRUE(active.has_next());
         EXPECT_EQ(10U, static_cast<uint32_t>(active.pop()));
+        const uint32_t closer = 5;
+        const float distance = 0.5f;
+        active.push_block(&distance, &closer, 1);
+        ASSERT_TRUE(active.has_next());
+        uint32_t next = UINT32_MAX;
+        EXPECT_EQ(closer, static_cast<uint32_t>(active.pop_with_next(&next)));
+        EXPECT_EQ(20U, next);
       }
     });
     std::vector<uint32_t> visited;
@@ -155,10 +162,55 @@ TEST(SearchHeap, ExportsExpandedGraphCandidatesAndStopsAtCallbackLimit) {
       EXPECT_FLOAT_EQ(static_cast<float>(id) / 10, score);
       return visited.size() < 2;
     });
-    EXPECT_EQ((std::vector<uint32_t>{10, 20}), visited);
+    EXPECT_EQ((std::vector<uint32_t>{5, 10}), visited);
     heap.clear();
     EXPECT_EQ(0U, heap.size());
   }
+}
+
+TEST(SearchHeap, WideFallbackRetainsBestCandidatesAfterExpansion) {
+  constexpr uint32_t kEf = 100000;
+  std::vector<uint32_t> ids(kEf);
+  std::vector<float> scores(kEf);
+  std::iota(ids.begin(), ids.end(), 0U);
+  std::iota(scores.begin(), scores.end(), 0.0f);
+
+  SearchHeap heap;
+  heap.reset_pool(kEf, 8);
+  heap.dispatch([&](auto &pool) {
+    using Pool = std::decay_t<decltype(pool)>;
+    if constexpr (std::is_same_v<Pool, BlockHeap> ||
+                  std::is_same_v<Pool, LinearPool<float>>) {
+      pool.push_block(scores.data(), ids.data(), kEf);
+      ASSERT_EQ(kEf, static_cast<uint32_t>(pool.size()));
+      EXPECT_EQ(0U, static_cast<uint32_t>(pool.pop()));
+
+      const float updates[] = {-1, kEf, -2, kEf, -3, kEf, -4, kEf};
+      uint32_t new_ids[8];
+      std::iota(new_ids, new_ids + 8, kEf);
+      pool.push_block(updates, new_ids, 8);
+      ASSERT_TRUE(pool.has_next());
+      uint32_t next = UINT32_MAX;
+      EXPECT_EQ(kEf + 6, static_cast<uint32_t>(pool.pop_with_next(&next)));
+      EXPECT_EQ(kEf + 4, next);
+    } else {
+      FAIL() << "Expected a legacy pool for this window";
+    }
+  });
+
+  ASSERT_EQ(kEf, heap.size());
+  uint32_t rank = 0;
+  heap.for_each_sorted(kEf, [&](uint32_t id, float score) {
+    const uint32_t expected_id = rank < 4 ? kEf + 2 * (3 - rank) : rank - 4;
+    if (id != expected_id || score != static_cast<float>(rank) - 4) {
+      ADD_FAILURE() << "Unexpected candidate at rank " << rank << ": " << id
+                    << ", " << score;
+      return false;
+    }
+    ++rank;
+    return true;
+  });
+  EXPECT_EQ(kEf, rank);
 }
 
 // Run the same release binary under each CPU profile. An explicit expectation
@@ -199,6 +251,7 @@ TEST(SearchHeap, ExecutesBeamForExpectedCpu) {
   ASSERT_TRUE(ailego::internal::CpuFeatures::static_flags_.NEON);
   exercise_selected_beam<FlatBeamNeon>(128);
   exercise_selected_beam<BlockBeamNeon>(129);
+  exercise_selected_beam<LinearPool<float>>(100000);
 #elif defined(ZVEC_GRAPH_BEAM_HAVE_AVX2) && defined(ZVEC_GRAPH_BEAM_HAVE_AVX512)
   const auto &cpu = ailego::internal::CpuFeatures::static_flags_;
   const std::string_view profile(expected);
@@ -214,6 +267,7 @@ TEST(SearchHeap, ExecutesBeamForExpectedCpu) {
   } else {
     FAIL() << "Unknown target CPU profile: " << expected;
   }
+  exercise_selected_beam<BlockHeap>(100000);
 #else
   FAIL() << "Missing beam kernels for the requested CPU profile: " << expected;
 #endif

@@ -39,9 +39,8 @@ namespace core {
 // the current distance threshold. The intrinsics are confined to
 // block_heap.cc and guarded with `#if defined(__AVX2__)`, so this header is
 // always safe to include. Callers MUST gate the invocation of BlockHeap-based
-// code paths on a runtime CpuFeatures::AVX2 check to avoid illegal
-// instructions when running on a low-arch machine with a binary built on a
-// higher-arch host.
+// code paths on CpuFeatures::x86_kernel_features().avx2 when the
+// AVX2 implementation is compiled.
 struct BlockHeap {
   BlockHeap() = default;
   ~BlockHeap() = default;

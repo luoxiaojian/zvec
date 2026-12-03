@@ -51,6 +51,11 @@ function(zvec_configure_graph_beams)
         DIRECTORY ${_dirs} PROPERTIES COMPILE_OPTIONS "${_${_lower}}")
     endif()
   endforeach()
+  # Wide graph searches dispatch to BlockHeap under the same AVX2 feature check.
+  if(ZVEC_GRAPH_BEAM_HAVE_AVX2 AND AUTO_DETECT_ARCH AND NOT ANDROID)
+    set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/block_heap.cc"
+      DIRECTORY ${_dirs} PROPERTIES COMPILE_OPTIONS "${_avx2}")
+  endif()
   if(ZVEC_GRAPH_BEAM_HAVE_AVX2 OR ZVEC_GRAPH_BEAM_HAVE_AVX512)
     set_source_files_properties(
       "${CMAKE_CURRENT_SOURCE_DIR}/graph_beam.cc"

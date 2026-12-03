@@ -28,14 +28,19 @@ interchangeable with the `IndexCommon`/`QueryConfig` format used by `recall` and
 ## Comparing HNSW and Vamana candidate pools
 
 HNSW and Vamana select a candidate pool at the query entry point. The
-unfiltered mmap Vamana path uses `max(topk, ef)` as its window size. The
-build option `ZVEC_GRAPH_BEAM_BACKEND` defaults to `AUTO`.
+unfiltered mmap Vamana path uses `max(topk, ef)` as its window size.
+The query interface caps `ef_search` at 2048, so a large requested or
+refinement top-k can determine the window. The build option
+`ZVEC_GRAPH_BEAM_BACKEND` defaults to `AUTO`.
 
 | Backend | Selected by | FlatBeam window | BlockBeam window | Larger windows |
 | --- | --- | --- | --- | --- |
-| AVX-512F | `AUTO` on supported x86 | 1–128 | 129–98304 | RadixBeam |
-| AVX2 | `AUTO` on AVX2-only x86 or `AVX2` on supported x86 | 1–64 | 65–98304 | RadixBeam |
-| AArch64 NEON | `AUTO` or `NEON` on supported arm64 | 1–128 | 129–98304 | RadixBeam |
+| AVX-512F | `AUTO` on supported x86 | 1–128 | 129–98304 | BlockHeap |
+| AVX2 | `AUTO` on AVX2-only x86 or `AVX2` on supported x86 | 1–64 | 65–98304 | BlockHeap |
+| AArch64 NEON | `AUTO` or `NEON` on supported arm64 | 1–128 | 129–98304 | LinearPool |
+
+When no SIMD beam is available, all windows use BlockHeap on supported AVX2
+x86 and LinearPool elsewhere.
 
 On Intel Macs, `AUTO` selects from the x86 kernels available to the running
 process. On Apple silicon, `AUTO` selects the NEON pools and `LEGACY` selects
@@ -61,8 +66,7 @@ file, thread count and top-k. Include ef values on either side of 128 and a
 wider window such as 488. Compare recall as well as throughput because equal
 distances can change the expansion order. For Intel Macs, use `x86_64` and
 compare `AUTO` with `LEGACY` (BlockHeap on supported AVX2 x86). The `AVX2`
-option also permits an AVX2 beam comparison on an AVX-512 host. `PORTABLE` and
-`RADIX` select those candidate pools on any architecture. These settings
+option also permits an AVX2 beam comparison on an AVX-512 host. These settings
 apply only to the graph candidate pool.
 
 ## COHERE experiments

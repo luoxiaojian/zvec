@@ -27,8 +27,6 @@
 #include "graph_beam_neon.h"
 #include "graph_beam_policy.h"
 #include "linear_pool.h"
-#include "portable_beam.h"
-#include "radix_beam.h"
 
 namespace zvec {
 namespace core {
@@ -95,12 +93,6 @@ class SearchHeap {
         reset<BlockBeamNeon>(capacity, block_size);
         break;
 #endif
-      case GraphBeamBackend::Radix:
-        reset<RadixBeam>(capacity, block_size);
-        break;
-      case GraphBeamBackend::Portable:
-        reset<PortableBeam>(capacity, block_size);
-        break;
       case GraphBeamBackend::BlockHeap:
         reset<BlockHeap>(capacity, block_size);
         break;
@@ -204,7 +196,7 @@ class SearchHeap {
     }
   }
 
-  std::variant<TopkHeap, LinearPool<float>, BlockHeap,
+  std::variant<TopkHeap, LinearPool<float>,
 #if defined(ZVEC_GRAPH_BEAM_HAVE_AVX512)
                FlatBeam, BlockBeam,
 #endif
@@ -214,7 +206,7 @@ class SearchHeap {
 #if defined(ZVEC_GRAPH_BEAM_NEON)
                FlatBeamNeon, BlockBeamNeon,
 #endif
-               PortableBeam, RadixBeam>
+               BlockHeap>
       heap_;
   size_t limit_{std::numeric_limits<size_t>::max()};
 };

@@ -25,9 +25,9 @@
 #include "utility/graph_beam_avx512.h"
 #include "utility/graph_beam_neon.h"
 #include "utility/graph_beam_policy.h"
-#include "utility/portable_beam.h"
-#include "utility/radix_beam.h"
 
+#if defined(ZVEC_GRAPH_BEAM_HAVE_AVX2) || \
+    defined(ZVEC_GRAPH_BEAM_HAVE_AVX512) || defined(ZVEC_GRAPH_BEAM_NEON)
 namespace zvec {
 namespace core {
 namespace {
@@ -182,18 +182,6 @@ void check_pool(Pool &pool, std::initializer_list<int> capacities, Push push) {
 const auto push_batch = [](auto &pool, const float *scores, const uint32_t *ids,
                            int count) { pool.push_block(scores, ids, count); };
 
-TEST(GraphBeam, Portable) {
-  PortableBeam pool;
-  check_pool(pool, {0, 1, 15, 16, 17, 96, 128, 1024, 2}, push_batch);
-}
-
-TEST(GraphBeam, Radix) {
-  RadixBeam pool;
-  check_pool(pool, {0, 1, 15, 16, 17, 128, 1024, 2}, push_batch);
-}
-
-#if defined(ZVEC_GRAPH_BEAM_HAVE_AVX2) || \
-    defined(ZVEC_GRAPH_BEAM_HAVE_AVX512) || defined(ZVEC_GRAPH_BEAM_NEON)
 template <typename Pool>
 void check_simd_pool(std::initializer_list<int> capacities) {
   Pool pool;
@@ -209,8 +197,6 @@ constexpr std::initializer_list<int> kFlatCapacities = {
     32, 33, 47, 48, 49, 63, 64, 65, 100, 127, 128, 2};
 constexpr std::initializer_list<int> kBlockCapacities = {0,    16,   65,   129,
                                                          1023, 1024, 4096, 2};
-#endif
-
 #if defined(ZVEC_GRAPH_BEAM_HAVE_AVX512)
 TEST(GraphBeam, Flat) {
   if (!graph_beam_available()) GTEST_SKIP();
@@ -250,3 +236,4 @@ TEST(GraphBeam, BlockNeon) {
 }  // namespace
 }  // namespace core
 }  // namespace zvec
+#endif
