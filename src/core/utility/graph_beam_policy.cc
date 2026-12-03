@@ -74,16 +74,11 @@ GraphBeamBackend select_graph_beam([[maybe_unused]] size_t capacity) {
   }
 #endif
 #if defined(ZVEC_GRAPH_BEAM_NEON)
-  if (kMode == Mode::NEON && capacity && graph_beam_neon_available()) {
-#if defined(ZVEC_GRAPH_BEAM_NEON_FLAT_LIMIT)
-    constexpr size_t flat_limit = ZVEC_GRAPH_BEAM_NEON_FLAT_LIMIT;
-#else
-    constexpr size_t flat_limit = 64;
-#endif
-    static_assert(flat_limit <= FlatBeamNeon::kMaxCapacity);
-    return choose_layout(capacity, flat_limit, BlockBeamNeon::kMaxCapacity,
-                         GraphBeamBackend::FlatNeon,
-                         GraphBeamBackend::BlockNeon);
+  if ((kMode == Mode::AUTO || kMode == Mode::NEON) && capacity &&
+      graph_beam_neon_available()) {
+    return choose_layout(
+        capacity, FlatBeamNeon::kMaxCapacity, BlockBeamNeon::kMaxCapacity,
+        GraphBeamBackend::FlatNeon, GraphBeamBackend::BlockNeon);
   }
 #endif
   // The legacy BlockHeap remains available independently of the beam kernels.

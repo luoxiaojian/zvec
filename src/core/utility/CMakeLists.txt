@@ -36,20 +36,10 @@ set_property(CACHE ZVEC_GRAPH_BEAM_BACKEND PROPERTY STRINGS
 if(NOT ZVEC_GRAPH_BEAM_BACKEND MATCHES "^(AUTO|AVX2|NEON|LEGACY|PORTABLE|RADIX)$")
   message(FATAL_ERROR "Unknown ZVEC_GRAPH_BEAM_BACKEND: ${ZVEC_GRAPH_BEAM_BACKEND}")
 elseif(NOT ZVEC_GRAPH_BEAM_BACKEND STREQUAL "AUTO")
-  set(_graph_beam_definitions "ZVEC_GRAPH_BEAM_MODE=${ZVEC_GRAPH_BEAM_BACKEND}")
-  if(ZVEC_GRAPH_BEAM_BACKEND STREQUAL "NEON")
-    set(ZVEC_GRAPH_BEAM_NEON_FLAT_LIMIT "64" CACHE STRING
-        "Largest ef using FlatBeam in the NEON benchmark configuration (0..128)")
-    if(NOT ZVEC_GRAPH_BEAM_NEON_FLAT_LIMIT MATCHES "^(0|[1-9][0-9]?[0-9]?)$"
-       OR ZVEC_GRAPH_BEAM_NEON_FLAT_LIMIT GREATER 128)
-      message(FATAL_ERROR "ZVEC_GRAPH_BEAM_NEON_FLAT_LIMIT must be an integer from 0 through 128")
-    endif()
-    list(APPEND _graph_beam_definitions "ZVEC_GRAPH_BEAM_NEON_FLAT_LIMIT=${ZVEC_GRAPH_BEAM_NEON_FLAT_LIMIT}")
-  endif()
   # This file is also compiled directly into the aggregate zvec_core library.
   set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/graph_beam_policy.cc"
     DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" "${PROJECT_ROOT_DIR}/src/core"
-    PROPERTIES COMPILE_DEFINITIONS "${_graph_beam_definitions}")
+    PROPERTIES COMPILE_DEFINITIONS "ZVEC_GRAPH_BEAM_MODE=${ZVEC_GRAPH_BEAM_BACKEND}")
 endif()
 
 cc_library(

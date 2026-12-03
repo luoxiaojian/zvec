@@ -27,27 +27,28 @@ interchangeable with the `IndexCommon`/`QueryConfig` format used by `recall` and
 
 ## Comparing HNSW and Vamana candidate pools
 
-HNSW and Vamana select a candidate pool once per graph query. The build option
-`ZVEC_GRAPH_BEAM_BACKEND` defaults to `AUTO`. The table gives the initial
-window sizes for each SIMD implementation.
+HNSW and Vamana select a candidate pool at the query entry point. The
+unfiltered mmap Vamana path uses `max(topk, ef)` as its window size. The
+build option `ZVEC_GRAPH_BEAM_BACKEND` defaults to `AUTO`.
 
-| Backend | Selected by | FlatBeam | BlockBeam | Larger windows |
+| Backend | Selected by | FlatBeam window | BlockBeam window | Larger windows |
 | --- | --- | --- | --- | --- |
-| AVX-512F | `AUTO` on supported x86 | ef ≤ 128 | 129–98304 | RadixBeam |
-| AVX2 | `AUTO` on AVX2-only x86 or `AVX2` on supported x86 | ef ≤ 64 | 65–98304 | RadixBeam |
-| AArch64 NEON | `NEON` on supported arm64 | ef ≤ 64 | 65–98304 | RadixBeam |
+| AVX-512F | `AUTO` on supported x86 | 1–128 | 129–98304 | RadixBeam |
+| AVX2 | `AUTO` on AVX2-only x86 or `AVX2` on supported x86 | 1–64 | 65–98304 | RadixBeam |
+| AArch64 NEON | `AUTO` or `NEON` on supported arm64 | 1–128 | 129–98304 | RadixBeam |
 
 On Intel Macs, `AUTO` selects from the x86 kernels available to the running
-process. On Apple silicon, `AUTO` uses LinearPool while the NEON kernels and
-their crossover are evaluated on native hardware. The NEON pools filter four
-distances at a time. FlatBeam shifts a contiguous window and BlockBeam shifts
-within 16-entry leaves. The x86 cutoffs were measured on an Intel Xeon.
+process. On Apple silicon, `AUTO` selects the NEON pools and `LEGACY` selects
+LinearPool. FlatBeam shifts a contiguous window and BlockBeam shifts within
+16-entry leaves. The NEON cutoff was measured with unfiltered contiguous
+Vamana queries on an Apple M5 Pro. The x86 cutoffs were measured on an Intel
+Xeon.
 
 On Apple silicon, run the following from the repository root to build the
 native Release benchmarks for both backends.
 
 ```sh
-for backend in LEGACY NEON; do
+for backend in LEGACY AUTO; do
   cmake -S . -B "build-${backend}" -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_OSX_ARCHITECTURES=arm64 -DBUILD_BENCHMARKS=ON \
     -DBUILD_PYTHON_BINDINGS=OFF -DZVEC_GRAPH_BEAM_BACKEND="${backend}"
@@ -56,18 +57,13 @@ done
 ```
 
 Run each build's `bin/bench` and `bin/recall` with the same saved index, query
-file, thread count and top-k. Include ef values on either side of 64 and a
+file, thread count and top-k. Include ef values on either side of 128 and a
 wider window such as 488. Compare recall as well as throughput because equal
 distances can change the expansion order. For Intel Macs, use `x86_64` and
 compare `AUTO` with `LEGACY` (BlockHeap on supported AVX2 x86). The `AVX2`
 option also permits an AVX2 beam comparison on an AVX-512 host. `PORTABLE` and
 `RADIX` select those candidate pools on any architecture. These settings
 apply only to the graph candidate pool.
-
-To measure the NEON crossover on your Mac, configure two `NEON` builds with
-`-DZVEC_GRAPH_BEAM_NEON_FLAT_LIMIT=0` and `=128`. At the same ef from 1 to
-128 the first uses BlockBeam and the second uses FlatBeam. Values above 128
-follow the same policy in both builds.
 
 ## COHERE experiments
 

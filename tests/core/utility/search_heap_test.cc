@@ -122,19 +122,9 @@ TEST(SearchHeap, SimdPolicyUsesLayoutWithinItsWindow) {
       last_flat = 64;
       break;
     case Backend::FlatNeon:
-    case Backend::BlockNeon:
-      // The NEON benchmarking build can move the crossover anywhere in 0..128.
-      for (size_t ef = 1; ef <= 128; ++ef) {
-        const Backend active = select_graph_beam(ef);
-        ASSERT_TRUE(active == Backend::FlatNeon ||
-                    active == Backend::BlockNeon);
-        if (active == Backend::BlockNeon)
-          EXPECT_EQ(active, select_graph_beam(ef + 1));
-      }
-      EXPECT_EQ(Backend::BlockNeon, select_graph_beam(129));
-      EXPECT_EQ(Backend::BlockNeon, select_graph_beam(98304));
-      EXPECT_EQ(Backend::Radix, select_graph_beam(98305));
-      return;
+      block = Backend::BlockNeon;
+      last_flat = 128;
+      break;
     default:
       EXPECT_EQ(first, select_graph_beam(98305));
       return;
@@ -204,7 +194,12 @@ void exercise_selected_beam(size_t capacity) {
 TEST(SearchHeap, ExecutesBeamForExpectedCpu) {
   const char *expected = std::getenv("ZVEC_TEST_EXPECT_BEAM_ISA");
   if (!expected) GTEST_SKIP() << "Requires an explicit target CPU profile";
-#if defined(ZVEC_GRAPH_BEAM_HAVE_AVX2) && defined(ZVEC_GRAPH_BEAM_HAVE_AVX512)
+#if defined(ZVEC_GRAPH_BEAM_NEON)
+  ASSERT_STREQ("NEON", expected);
+  ASSERT_TRUE(ailego::internal::CpuFeatures::static_flags_.NEON);
+  exercise_selected_beam<FlatBeamNeon>(128);
+  exercise_selected_beam<BlockBeamNeon>(129);
+#elif defined(ZVEC_GRAPH_BEAM_HAVE_AVX2) && defined(ZVEC_GRAPH_BEAM_HAVE_AVX512)
   const auto &cpu = ailego::internal::CpuFeatures::static_flags_;
   const std::string_view profile(expected);
   ASSERT_TRUE(cpu.AVX2);
@@ -220,7 +215,7 @@ TEST(SearchHeap, ExecutesBeamForExpectedCpu) {
     FAIL() << "Unknown target CPU profile: " << expected;
   }
 #else
-  FAIL() << "The release under test must contain both x86 beam kernels";
+  FAIL() << "Missing beam kernels for the requested CPU profile: " << expected;
 #endif
 }
 

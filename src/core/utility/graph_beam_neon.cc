@@ -14,7 +14,25 @@ unsigned lane_mask(uint32x4_t matches) {
   return vaddvq_u32(vandq_u32(matches, bits));
 }
 
+// Lanes below the key become UINT_MAX. The other lanes retain their indices.
+unsigned first_at_least(const float *keys, float32x4_t key) {
+  const uint32x4_t lanes = {0, 1, 2, 3};
+  return vminvq_u32(vorrq_u32(vcltq_f32(vld1q_f32(keys), key), lanes));
+}
+
 unsigned qualifying_lanes(const float *scores, unsigned count, float cutoff) {
+  if (count > kLanes) {
+    const float32x4_t bound = vdupq_n_f32(cutoff);
+    const uint32x4_t first = vcleq_f32(vld1q_f32(scores), bound);
+    const uint32x4_t last =
+        vcleq_f32(vld1q_f32(scores + count - kLanes), bound);
+    const uint16x8_t hits =
+        vuzp1q_u16(vreinterpretq_u16_u32(first), vreinterpretq_u16_u32(last));
+    const uint8x8_t bits = {1, 2, 4, 8, 16, 32, 64, 128};
+    const unsigned mask = vaddv_u8(vand_u8(vmovn_u16(hits), bits));
+    // Short packets overlap the two loads. Keep one bit per original lane.
+    return (mask & 15u) | ((mask >> 4) << (count - kLanes));
+  }
   if (count == kLanes)
     return lane_mask(vcleq_f32(vld1q_f32(scores), vdupq_n_f32(cutoff)));
   unsigned mask = 0;
@@ -48,7 +66,9 @@ unsigned insert_sorted(float *scores, uint32_t *ids, unsigned rows, float score,
   vst1q_u32(ids + offset,
             vbslq_u32(through, vbslq_u32(before, keys, vdupq_n_u32(id)),
                       vextq_u32(keys, keys, 3)));
-  return offset + vaddvq_u32(vshrq_n_u32(before, 31));
+  // Each true comparison contributes -1 to the unsigned sum.
+  // Each true comparison contributes -1 to the unsigned sum.
+  return offset - vaddvq_u32(before);
 }
 
 }  // namespace
@@ -66,7 +86,7 @@ void FlatBeamNeon::push_filtered_block(const float *scores, const uint32_t *ids,
                                        int32_t count) {
   if (!capacity()) return;
   while (count > 0) {
-    const unsigned n = std::min<unsigned>(count, kLanes);
+    const unsigned n = std::min<unsigned>(count, 2 * kLanes);
     unsigned mask = qualifying_lanes(scores, n, top_dist());
     while (mask) {
       const unsigned lane = ailego_ctz32(mask);
@@ -90,14 +110,12 @@ unsigned BlockBeamNeon::find_block(float score) const {
   }
   const float32x4_t value = vdupq_n_f32(score);
   if (groups > 1) {
-    const auto maxima = vld1q_f32(group_maxima_.data() + first);
-    const unsigned before = lane_mask(vcltq_f32(maxima, value));
-    first += std::min<unsigned>(ailego_ctz32(~before), groups - 1);
+    first += std::min(first_at_least(group_maxima_.data() + first, value),
+                      groups - 1);
   }
   first *= kLanes;
-  const auto maxima = vld1q_f32(maxima_.data() + first);
-  const unsigned before = lane_mask(vcltq_f32(maxima, value));
-  return std::min<unsigned>(first + ailego_ctz32(~before), count_ - 1);
+  return first + std::min(first_at_least(maxima_.data() + first, value),
+                          count_ - first - 1);
 }
 
 void BlockBeamNeon::insert_in_leaf(uint32_t id, float score) {
@@ -124,15 +142,17 @@ void BlockBeamNeon::push_filtered_block(const float *scores,
                                         const uint32_t *ids, int32_t count) {
   if (!capacity()) return;
   while (count > 0) {
-    const unsigned n = std::min<unsigned>(count, kLanes);
+    const unsigned n = std::min<unsigned>(count, 2 * kLanes);
     unsigned mask = qualifying_lanes(scores, n, top_dist());
-    size_ += ailego_popcount32(mask);
-    while (mask) {
-      const unsigned lane = ailego_ctz32(mask);
-      mask &= mask - 1;
-      insert_in_leaf(ids[lane], scores[lane]);
+    if (mask) {
+      size_ += ailego_popcount32(mask);
+      do {
+        const unsigned lane = ailego_ctz32(mask);
+        mask &= mask - 1;
+        insert_in_leaf(ids[lane], scores[lane]);
+      } while (mask);
+      if (size_ > capacity_) trim_tail();
     }
-    if (size_ > capacity_) trim_tail();
     scores += n;
     ids += n;
     count -= n;

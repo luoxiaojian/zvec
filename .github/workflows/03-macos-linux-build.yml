@@ -139,6 +139,9 @@ jobs:
         if: matrix.platform != 'macos-x64'
         run: |
           cd "$GITHUB_WORKSPACE/build"
+          case "$(uname -m)" in
+            arm64|aarch64) export ZVEC_TEST_EXPECT_BEAM_ISA=NEON ;;
+          esac
           cmake --build . --target unittest --parallel $NPROC
         shell: bash
 
