@@ -75,11 +75,11 @@ struct BlockHeap {
   // Keep cursor advancement visible to the search loop without requiring LTO.
   ailego_force_inline uint32_t pop() {
     size_t ret_idx = cur_;
-    set_checked(data_[cur_].first);
-    while (cur_ < data_.size() && is_checked(data_[cur_].first)) {
+    set_checked(data_[cur_].id);
+    while (cur_ < data_.size() && is_checked(data_[cur_].id)) {
       ++cur_;
     }
-    return get_id(data_[ret_idx].first);
+    return get_id(data_[ret_idx].id);
   }
 
   // Pop the closest unpopped candidate and expose the next unexpanded id.
@@ -87,7 +87,7 @@ struct BlockHeap {
   ailego_force_inline uint32_t pop_with_next(uint32_t *next_id) {
     const uint32_t id = pop();
     if (next_id != nullptr) {
-      *next_id = cur_ < data_.size() ? get_id(data_[cur_].first) : UINT32_MAX;
+      *next_id = cur_ < data_.size() ? get_id(data_[cur_].id) : UINT32_MAX;
     }
     return id;
   }
@@ -107,10 +107,10 @@ struct BlockHeap {
 
   // Direct sorted accessors (used by search result copy-out).
   uint32_t id(int32_t i) const {
-    return get_id(data_[i].first);
+    return get_id(data_[i].id);
   }
   float dist(int32_t i) const {
-    return data_[i].second;
+    return data_[i].distance;
   }
 
   // Internal check-bit helpers (high bit marks a popped entry).
@@ -128,8 +128,14 @@ struct BlockHeap {
   }
 
  private:
-  std::vector<std::pair<uint32_t, float>> data_;
-  std::vector<std::pair<uint32_t, float>> tmp_;
+  struct Candidate {
+    uint32_t id;
+    float distance;
+    Candidate() = default;
+    Candidate(uint32_t id, float distance) : id(id), distance(distance) {}
+  };
+  std::vector<Candidate> data_;
+  std::vector<Candidate> tmp_;
   int32_t ef_{0};
   int32_t block_size_{0};
   size_t cur_{0};

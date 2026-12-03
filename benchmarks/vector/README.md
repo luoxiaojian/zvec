@@ -30,13 +30,15 @@ interchangeable with the `IndexCommon`/`QueryConfig` format used by `recall` and
 Configure with `-DZVEC_GRAPH_BEAM_BACKEND=AUTO` (the default) to select a
 candidate pool once per graph query. With GCC or Clang on x86 where AVX-512F
 is available at runtime, windows up to 128 use a flat SIMD pool, windows up to
-98304 use a block SIMD pool, and larger windows use a radix pool. Vamana
-filters batches against the current distance bound before
-SIMD insertion. Other CPUs use the existing AVX2 BlockHeap or scalar LinearPool.
+98304 use a block SIMD pool, and larger windows use a radix pool. HNSW and
+Vamana submit neighbor batches through the same pool interface. On AVX2, the
+BlockHeap merges runs of retained records in groups. The scalar fallback uses
+LinearPool.
 
 For an A/B comparison, build the same revision in a second directory with
 `-DZVEC_GRAPH_BEAM_BACKEND=LEGACY`. The options `PORTABLE` and `RADIX` force
-those pools on any CPU. Use the same saved index, queries, `ef` and top-k for
+those pools on any CPU. To measure changes within a backend, build both
+revisions with the same setting. Use the same saved index, queries, `ef` and top-k for
 both builds. Record recall along with throughput because equal-distance
 candidates can lead to different graph expansions. The option applies to the
 query paths that use a graph candidate pool.

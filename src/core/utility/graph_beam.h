@@ -32,18 +32,14 @@ class GraphBeamOperations {
  public:
   void push_block(const float *scores, const uint32_t *ids, int32_t count) {
     Derived &pool = static_cast<Derived &>(*this);
-    if (pool.capacity() == 0) return;
-    for (int32_t i = 0; i < count; ++i) {
-      if (scores[i] <= pool.top_dist())
-        pool.insert_qualified(ids[i], scores[i]);
+    if (count == 1) {
+      if (pool.capacity() && *scores <= pool.top_dist()) {
+        pool.insert_qualified(*ids, *scores);
+      }
+    } else {
+      pool.push_filtered_block(scores, ids, count);
     }
   }
-
-  // Pre-filter whole registers against the current bound, then insert the
-  // surviving lanes in their original order with the evolving bound.
-  ZVEC_GRAPH_BEAM_TARGET void push_filtered_block(const float *scores,
-                                                  const uint32_t *ids,
-                                                  int32_t count);
 
   uint32_t pop_with_next(uint32_t *next) {
     Derived &pool = static_cast<Derived &>(*this);
@@ -64,6 +60,10 @@ class FlatBeam : public GraphBeamOperations<FlatBeam> {
     return *this;
   }
   void reset(int32_t capacity, int32_t block_size);
+
+  ZVEC_GRAPH_BEAM_TARGET void push_filtered_block(const float *scores,
+                                                  const uint32_t *ids,
+                                                  int32_t count);
 
   unsigned capacity() const {
     return state_.capacity;
@@ -104,6 +104,12 @@ class FlatBeam : public GraphBeamOperations<FlatBeam> {
   }
   ZVEC_GRAPH_BEAM_TARGET void insert_qualified(uint32_t id, float score);
 
+  template <unsigned Groups>
+  ZVEC_GRAPH_BEAM_TARGET void push_registers(const float *scores,
+                                             const uint32_t *ids,
+                                             int32_t count);
+  ZVEC_GRAPH_BEAM_TARGET void push_window(const float *scores,
+                                          const uint32_t *ids, int32_t count);
   // The SIMD rows have their own alignment so contexts embedding this pool
   // retain their natural alignment. Reuse the allocation between queries.
   struct Storage {
@@ -135,6 +141,10 @@ class BlockBeam : public GraphBeamOperations<BlockBeam> {
   BlockBeam(BlockBeam &&) = default;
   BlockBeam &operator=(BlockBeam &&) = default;
   void reset(int32_t capacity, int32_t block_size);
+
+  ZVEC_GRAPH_BEAM_TARGET void push_filtered_block(const float *scores,
+                                                  const uint32_t *ids,
+                                                  int32_t count);
 
   unsigned capacity() const {
     return capacity_;
@@ -182,6 +192,10 @@ class BlockBeam : public GraphBeamOperations<BlockBeam> {
                               : std::numeric_limits<float>::infinity();
   }
   ZVEC_GRAPH_BEAM_TARGET void insert_qualified(uint32_t id, float score);
+  ZVEC_GRAPH_BEAM_TARGET unsigned insert_slot(float score);
+  ZVEC_GRAPH_BEAM_TARGET void insert_at(unsigned index, uint32_t id,
+                                        float score);
+  void trim_tail();
   void remove_worst();
   void split(unsigned block);
   ZVEC_GRAPH_BEAM_TARGET unsigned find_block(float score) const;

@@ -208,12 +208,6 @@ void fast_greedy_search(const EntityType &entity, HeapType &pool,
           pool.insert(static_cast<int>(neighbor_ids[i]), dists[i]);
         }
       }
-#if defined(ZVEC_GRAPH_BEAM_AVX512)
-    } else if constexpr (std::is_same_v<HeapType, FlatBeam> ||
-                         std::is_same_v<HeapType, BlockBeam>) {
-      pool.push_filtered_block(dists.data(), neighbor_ids.data(),
-                               static_cast<int32_t>(count));
-#endif
     } else {
       pool.push_block(dists.data(), neighbor_ids.data(),
                       static_cast<int32_t>(count));

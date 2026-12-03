@@ -104,7 +104,11 @@ void check_pool(Pool &pool, std::initializer_list<int> capacities, Push push) {
     const int rounds = 20 + capacity / 8;
     for (int round = 0; round < rounds; ++round) {
       SCOPED_TRACE(round);
-      const size_t count = (round * 17) % 71;
+      // Cross one and two 128-element input windows after some pops.
+      constexpr size_t long_batches[] = {129, 256, 257};
+      const size_t count = round >= 8 && round <= 10
+                               ? long_batches[round - 8]
+                               : static_cast<size_t>((round * 17) % 71);
       std::vector<float> scores;
       std::vector<uint32_t> ids;
       for (size_t i = 0; i < count; ++i) {
@@ -192,7 +196,8 @@ const auto push_filtered_batch = [](auto &pool, const float *scores,
 TEST(GraphBeam, Flat) {
   if (!graph_beam_available()) GTEST_SKIP();
   FlatBeam pool;
-  const auto capacities = {0, 1, 15, 16, 17, 127, 128, 2};
+  const auto capacities = {0,  1,  15, 16, 17, 31,  32,  33,  47,
+                           48, 49, 63, 64, 65, 100, 127, 128, 2};
   check_pool(pool, capacities, push_batch);
   check_pool(pool, capacities, push_filtered_batch);
 }
