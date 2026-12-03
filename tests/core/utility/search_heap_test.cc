@@ -66,7 +66,7 @@ TEST(SearchHeap, ExportsLinearPoolWithoutMaterializingTopk) {
 
 TEST(SearchHeap, SelectsGraphPoolAtWindowBoundaries) {
   SearchHeap heap;
-  for (size_t capacity : {4, 128, 129, 98304, 98305}) {
+  for (size_t capacity : {4, 64, 65, 128, 129, 98304, 98305}) {
     SCOPED_TRACE(capacity);
     heap.reset_pool(capacity, 8);
     const auto backend = select_graph_beam(capacity);
@@ -86,10 +86,60 @@ TEST(SearchHeap, SelectsGraphPoolAtWindowBoundaries) {
       EXPECT_EQ(backend == GraphBeamBackend::Block,
                 (std::is_same_v<Heap, BlockBeam>));
 #endif
+#if defined(ZVEC_GRAPH_BEAM_X86)
+      EXPECT_EQ(backend == GraphBeamBackend::FlatAvx2,
+                (std::is_same_v<Heap, FlatBeamAvx2>));
+      EXPECT_EQ(backend == GraphBeamBackend::BlockAvx2,
+                (std::is_same_v<Heap, BlockBeamAvx2>));
+#endif
+#if defined(ZVEC_GRAPH_BEAM_NEON)
+      EXPECT_EQ(backend == GraphBeamBackend::FlatNeon,
+                (std::is_same_v<Heap, FlatBeamNeon>));
+      EXPECT_EQ(backend == GraphBeamBackend::BlockNeon,
+                (std::is_same_v<Heap, BlockBeamNeon>));
+#endif
       EXPECT_EQ(capacity, SearchHeap::capacity(active));
       EXPECT_EQ(0U, static_cast<size_t>(active.size()));
     });
   }
+}
+
+TEST(SearchHeap, SimdPolicyUsesLayoutWithinItsWindow) {
+  using Backend = GraphBeamBackend;
+  const Backend first = select_graph_beam(1);
+  Backend block;
+  size_t last_flat;
+  switch (first) {
+    case Backend::Flat:
+      block = Backend::Block;
+      last_flat = 128;
+      break;
+    case Backend::FlatAvx2:
+      block = Backend::BlockAvx2;
+      last_flat = 64;
+      break;
+    case Backend::FlatNeon:
+    case Backend::BlockNeon:
+      // The NEON benchmarking build can move the crossover anywhere in 0..128.
+      for (size_t ef = 1; ef <= 128; ++ef) {
+        const Backend active = select_graph_beam(ef);
+        ASSERT_TRUE(active == Backend::FlatNeon ||
+                    active == Backend::BlockNeon);
+        if (active == Backend::BlockNeon)
+          EXPECT_EQ(active, select_graph_beam(ef + 1));
+      }
+      EXPECT_EQ(Backend::BlockNeon, select_graph_beam(129));
+      EXPECT_EQ(Backend::BlockNeon, select_graph_beam(98304));
+      EXPECT_EQ(Backend::Radix, select_graph_beam(98305));
+      return;
+    default:
+      EXPECT_EQ(first, select_graph_beam(98305));
+      return;
+  }
+  EXPECT_EQ(first, select_graph_beam(last_flat));
+  EXPECT_EQ(block, select_graph_beam(last_flat + 1));
+  EXPECT_EQ(block, select_graph_beam(98304));
+  EXPECT_EQ(Backend::Radix, select_graph_beam(98305));
 }
 
 TEST(SearchHeap, ExportsExpandedGraphCandidatesAndStopsAtCallbackLimit) {

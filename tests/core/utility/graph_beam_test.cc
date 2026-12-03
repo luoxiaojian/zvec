@@ -21,6 +21,8 @@
 #include <random>
 #include <vector>
 #include <gtest/gtest.h>
+#include "utility/graph_beam_avx2.h"
+#include "utility/graph_beam_neon.h"
 #include "utility/portable_beam.h"
 #include "utility/radix_beam.h"
 
@@ -104,10 +106,11 @@ void check_pool(Pool &pool, std::initializer_list<int> capacities, Push push) {
     const int rounds = 20 + capacity / 8;
     for (int round = 0; round < rounds; ++round) {
       SCOPED_TRACE(round);
-      // Cross one and two 128-element input windows after some pops.
-      constexpr size_t long_batches[] = {129, 256, 257};
-      const size_t count = round >= 8 && round <= 10
-                               ? long_batches[round - 8]
+      // After some pops, exercise input-window boundaries, the scalar
+      // single-candidate entry point and tails on 4- and 8-lane SIMD.
+      constexpr size_t batch_sizes[] = {129, 256, 257, 1, 3, 4, 5, 7, 8, 9};
+      const size_t count = round >= 8 && round < 18
+                               ? batch_sizes[round - 8]
                                : static_cast<size_t>((round * 17) % 71);
       std::vector<float> scores;
       std::vector<uint32_t> ids;
@@ -187,27 +190,57 @@ TEST(GraphBeam, Radix) {
   check_pool(pool, {0, 1, 15, 16, 17, 128, 1024, 2}, push_batch);
 }
 
-#if defined(ZVEC_GRAPH_BEAM_AVX512)
-const auto push_filtered_batch = [](auto &pool, const float *scores,
-                                    const uint32_t *ids, int count) {
-  pool.push_filtered_block(scores, ids, count);
-};
+#if defined(ZVEC_GRAPH_BEAM_X86) || defined(ZVEC_GRAPH_BEAM_NEON)
+template <typename Pool>
+void check_simd_pool(std::initializer_list<int> capacities) {
+  Pool pool;
+  check_pool(pool, capacities, push_batch);
+  check_pool(pool, capacities,
+             [](auto &p, const float *scores, const uint32_t *ids, int count) {
+               p.push_filtered_block(scores, ids, count);
+             });
+}
 
+constexpr std::initializer_list<int> kFlatCapacities = {
+    0,  1,  3,  4,  5,  7,  8,  9,  15,  16,  17,  31,
+    32, 33, 47, 48, 49, 63, 64, 65, 100, 127, 128, 2};
+constexpr std::initializer_list<int> kBlockCapacities = {0,    16,   65,   129,
+                                                         1023, 1024, 4096, 2};
+#endif
+
+#if defined(ZVEC_GRAPH_BEAM_AVX512)
 TEST(GraphBeam, Flat) {
   if (!graph_beam_available()) GTEST_SKIP();
-  FlatBeam pool;
-  const auto capacities = {0,  1,  15, 16, 17, 31,  32,  33,  47,
-                           48, 49, 63, 64, 65, 100, 127, 128, 2};
-  check_pool(pool, capacities, push_batch);
-  check_pool(pool, capacities, push_filtered_batch);
+  check_simd_pool<FlatBeam>(kFlatCapacities);
 }
 
 TEST(GraphBeam, Block) {
   if (!graph_beam_available()) GTEST_SKIP();
-  BlockBeam pool;
-  const auto capacities = {0, 16, 129, 1023, 1024, 4096, 2};
-  check_pool(pool, capacities, push_batch);
-  check_pool(pool, capacities, push_filtered_batch);
+  check_simd_pool<BlockBeam>(kBlockCapacities);
+}
+#endif
+
+#if defined(ZVEC_GRAPH_BEAM_X86)
+TEST(GraphBeam, FlatAvx2) {
+  if (!graph_beam_avx2_available()) GTEST_SKIP();
+  check_simd_pool<FlatBeamAvx2>(kFlatCapacities);
+}
+
+TEST(GraphBeam, BlockAvx2) {
+  if (!graph_beam_avx2_available()) GTEST_SKIP();
+  check_simd_pool<BlockBeamAvx2>(kBlockCapacities);
+}
+#endif
+
+#if defined(ZVEC_GRAPH_BEAM_NEON)
+TEST(GraphBeam, FlatNeon) {
+  if (!graph_beam_neon_available()) GTEST_SKIP();
+  check_simd_pool<FlatBeamNeon>(kFlatCapacities);
+}
+
+TEST(GraphBeam, BlockNeon) {
+  if (!graph_beam_neon_available()) GTEST_SKIP();
+  check_simd_pool<BlockBeamNeon>(kBlockCapacities);
 }
 #endif
 

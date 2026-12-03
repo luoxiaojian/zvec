@@ -6,25 +6,29 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <memory>
 #include <utility>
 #include <vector>
 #include <zvec/ailego/internal/platform.h>
+#include "graph_beam_policy.h"
 
 #if (defined(__i386__) || defined(__x86_64__)) && \
     (defined(__GNUC__) || defined(__clang__)) && !defined(_MSC_VER)
+#define ZVEC_GRAPH_BEAM_X86 1
 #define ZVEC_GRAPH_BEAM_AVX512 1
 #define ZVEC_GRAPH_BEAM_TARGET __attribute__((target("avx512f")))
 #endif
 
 namespace zvec::core {
 
-// Query once before selecting a SIMD beam. The traversal loop then operates on
-// the concrete type without indirect calls.
-bool graph_beam_available();
-
-#if defined(ZVEC_GRAPH_BEAM_AVX512)
+// Acknowledgement
+// The bounded search pool and its expanded-candidate semantics follow
+// RaBitQ-Library's SymphonyQG SearchBuffer. zvec's
+// pyglass-derived LinearPool and BlockHeap provided comparison baselines.
+// https://github.com/VectorDB-NTU/RaBitQ-Library/blob/de793e8a978a51a7031efefe96573043e8251bb7/include/rabitqlib/index/detail/buffer.hpp
+//
 // Both layouts retain expanded records and insert new equal scores first.
 // Ordered comparison drops NaNs and accepts infinities as distances.
 template <typename Derived>
@@ -49,21 +53,18 @@ class GraphBeamOperations {
   }
 };
 
-class FlatBeam : public GraphBeamOperations<FlatBeam> {
+template <unsigned Lanes>
+class FlatBeamStorage {
  public:
   static constexpr unsigned kMaxCapacity = 128;
-  FlatBeam() = default;
-  FlatBeam(FlatBeam &&other) noexcept
+  FlatBeamStorage() = default;
+  FlatBeamStorage(FlatBeamStorage &&other) noexcept
       : state_(std::exchange(other.state_, {})) {}
-  FlatBeam &operator=(FlatBeam &&other) noexcept {
+  FlatBeamStorage &operator=(FlatBeamStorage &&other) noexcept {
     state_ = std::exchange(other.state_, {});
     return *this;
   }
   void reset(int32_t capacity, int32_t block_size);
-
-  ZVEC_GRAPH_BEAM_TARGET void push_filtered_block(const float *scores,
-                                                  const uint32_t *ids,
-                                                  int32_t count);
 
   unsigned capacity() const {
     return state_.capacity;
@@ -96,25 +97,16 @@ class FlatBeam : public GraphBeamOperations<FlatBeam> {
     }
   }
 
- private:
-  friend class GraphBeamOperations<FlatBeam>;
+ protected:
   static constexpr uint32_t kChecked = uint32_t{1} << 31;
   float top_dist() const {
     return state_.storage->scores[state_.capacity - 1];
   }
-  ZVEC_GRAPH_BEAM_TARGET void insert_qualified(uint32_t id, float score);
-
-  template <unsigned Groups>
-  ZVEC_GRAPH_BEAM_TARGET void push_registers(const float *scores,
-                                             const uint32_t *ids,
-                                             int32_t count);
-  ZVEC_GRAPH_BEAM_TARGET void push_window(const float *scores,
-                                          const uint32_t *ids, int32_t count);
   // The SIMD rows have their own alignment so contexts embedding this pool
   // retain their natural alignment. Reuse the allocation between queries.
   struct Storage {
-    alignas(64) float scores[kMaxCapacity];
-    alignas(64) uint32_t ids[kMaxCapacity];
+    alignas(Lanes * sizeof(float)) float scores[kMaxCapacity];
+    alignas(Lanes * sizeof(float)) uint32_t ids[kMaxCapacity];
   };
   struct State {
     std::unique_ptr<Storage> storage;
@@ -122,29 +114,27 @@ class FlatBeam : public GraphBeamOperations<FlatBeam> {
   } state_;
 };
 
-class BlockBeam : public GraphBeamOperations<BlockBeam> {
+template <unsigned DirectoryWidth>
+class BlockBeamStorage {
+ protected:
   static constexpr unsigned kWidth = 16;
   static constexpr unsigned kGroupedLookupMinCapacity = 1024;
 
   struct Block {
-    alignas(64) float scores[kWidth]{};
-    alignas(64) uint32_t ids[kWidth]{};
+    alignas(DirectoryWidth * sizeof(float)) float scores[kWidth]{};
+    alignas(DirectoryWidth * sizeof(float)) uint32_t ids[kWidth]{};
     unsigned size{0};
     unsigned pending{0};
   };
 
  public:
   static constexpr unsigned kMaxCapacity = 98304;
-  BlockBeam() = default;
-  BlockBeam(const BlockBeam &) = delete;
-  BlockBeam &operator=(const BlockBeam &) = delete;
-  BlockBeam(BlockBeam &&) = default;
-  BlockBeam &operator=(BlockBeam &&) = default;
+  BlockBeamStorage() = default;
+  BlockBeamStorage(const BlockBeamStorage &) = delete;
+  BlockBeamStorage &operator=(const BlockBeamStorage &) = delete;
+  BlockBeamStorage(BlockBeamStorage &&) = default;
+  BlockBeamStorage &operator=(BlockBeamStorage &&) = default;
   void reset(int32_t capacity, int32_t block_size);
-
-  ZVEC_GRAPH_BEAM_TARGET void push_filtered_block(const float *scores,
-                                                  const uint32_t *ids,
-                                                  int32_t count);
 
   unsigned capacity() const {
     return capacity_;
@@ -185,29 +175,134 @@ class BlockBeam : public GraphBeamOperations<BlockBeam> {
     }
   }
 
- private:
-  friend class GraphBeamOperations<BlockBeam>;
+ protected:
   float top_dist() const {
     return size_ == capacity_ ? maxima_[count_ - 1]
                               : std::numeric_limits<float>::infinity();
   }
-  ZVEC_GRAPH_BEAM_TARGET void insert_qualified(uint32_t id, float score);
-  ZVEC_GRAPH_BEAM_TARGET unsigned insert_slot(float score);
-  ZVEC_GRAPH_BEAM_TARGET void insert_at(unsigned index, uint32_t id,
-                                        float score);
-  void trim_tail();
-  void remove_worst();
-  void split(unsigned block);
-  ZVEC_GRAPH_BEAM_TARGET unsigned find_block(float score) const;
+  void record_insert(Block &b, unsigned index, unsigned hole, float score) {
+    const unsigned before = b.pending & (hole - 1);
+    b.pending = before | hole | ((b.pending ^ before) << 1);
+    // Equal scores are inserted before the old ones, so the previous
+    // maximum also preserves the last record's sign bit on a zero tie.
+    if (!b.size || maxima_[index] < score) maxima_[index] = score;
+    ++b.size;
+    cursor_ = std::min(cursor_, index);
+  }
+
+  void trim_tail() {
+    unsigned remaining = size_ - capacity_;
+    size_ = capacity_;
+    while (remaining) {
+      Block &tail = *order_[count_ - 1];
+      const unsigned drop = std::min(remaining, tail.size);
+      tail.size -= drop;
+      remaining -= drop;
+      if (tail.size == 0) {
+        // trim_tail is called only with a positive capacity. At least one
+        // leaf containing retained records survives.
+        --count_;
+        continue;
+      }
+      std::fill_n(tail.scores + tail.size, drop,
+                  std::numeric_limits<float>::infinity());
+      tail.pending &= (1u << tail.size) - 1;
+      maxima_[count_ - 1] = tail.scores[tail.size - 1];
+    }
+    cursor_ = std::min(cursor_, count_);
+    while (cursor_ < count_ && !order_[cursor_]->pending) ++cursor_;
+  }
+
+  void remove_worst() {
+    Block &tail = *order_[count_ - 1];
+    --tail.size;
+    tail.scores[tail.size] = std::numeric_limits<float>::infinity();
+    tail.pending &= (1u << tail.size) - 1;
+    if (tail.size) {
+      maxima_[count_ - 1] = tail.scores[tail.size - 1];
+    } else if (count_ > 1) {
+      --count_;
+    }
+  }
+
+  void split(unsigned block) {
+    constexpr unsigned half = kWidth / 2;
+    Block &left = *order_[block];
+    Block *right = order_[count_];
+    std::copy_n(left.scores + half, half, right->scores);
+    std::copy_n(left.ids + half, half, right->ids);
+    std::fill_n(left.scores + half, half,
+                std::numeric_limits<float>::infinity());
+    std::fill_n(right->scores + half, half,
+                std::numeric_limits<float>::infinity());
+    left.size = right->size = half;
+    right->pending = left.pending >> half;
+    left.pending &= (1u << half) - 1;
+
+    const unsigned after = count_ - block - 1;
+    std::memmove(order_.data() + block + 2, order_.data() + block + 1,
+                 after * sizeof(Block *));
+    std::memmove(maxima_.data() + block + 2, maxima_.data() + block + 1,
+                 after * sizeof(float));
+    order_[block + 1] = right;
+    maxima_[block + 1] = maxima_[block];
+    maxima_[block] = left.scores[half - 1];
+    ++count_;
+    if (capacity_ >= kGroupedLookupMinCapacity) {
+      // Only a split can change which interior block ends a group.
+      for (unsigned g = block / DirectoryWidth; g < count_ / DirectoryWidth;
+           ++g) {
+        group_maxima_[g] = maxima_[(g + 1) * DirectoryWidth - 1];
+      }
+    }
+    // Pending records from the cursor block may all have moved right.
+    if (cursor_ > block || (cursor_ == block && !left.pending)) ++cursor_;
+  }
 
   std::vector<Block> storage_;
   // The sorted prefix owns live leaves. Its unused suffix supplies spare
   // leaves.
   std::vector<Block *> order_;
   std::vector<float> maxima_;
-  // Last leaf maximum of each complete group of 16 leaves.
+  // Last leaf maximum of each complete directory group.
   std::vector<float> group_maxima_;
   unsigned capacity_{0}, size_{0}, count_{0}, cursor_{0};
+};
+
+#if defined(ZVEC_GRAPH_BEAM_AVX512)
+class FlatBeam : public GraphBeamOperations<FlatBeam>,
+                 public FlatBeamStorage<16> {
+ public:
+  ZVEC_GRAPH_BEAM_TARGET void push_filtered_block(const float *scores,
+                                                  const uint32_t *ids,
+                                                  int32_t count);
+
+ private:
+  friend class GraphBeamOperations<FlatBeam>;
+  ZVEC_GRAPH_BEAM_TARGET void insert_qualified(uint32_t id, float score);
+
+  template <unsigned Groups>
+  ZVEC_GRAPH_BEAM_TARGET void push_registers(const float *scores,
+                                             const uint32_t *ids,
+                                             int32_t count);
+  ZVEC_GRAPH_BEAM_TARGET void push_window(const float *scores,
+                                          const uint32_t *ids, int32_t count);
+};
+
+class BlockBeam : public GraphBeamOperations<BlockBeam>,
+                  public BlockBeamStorage<16> {
+ public:
+  ZVEC_GRAPH_BEAM_TARGET void push_filtered_block(const float *scores,
+                                                  const uint32_t *ids,
+                                                  int32_t count);
+
+ private:
+  friend class GraphBeamOperations<BlockBeam>;
+  ZVEC_GRAPH_BEAM_TARGET void insert_qualified(uint32_t id, float score);
+  ZVEC_GRAPH_BEAM_TARGET unsigned insert_slot(float score);
+  ZVEC_GRAPH_BEAM_TARGET void insert_at(unsigned index, uint32_t id,
+                                        float score);
+  ZVEC_GRAPH_BEAM_TARGET unsigned find_block(float score) const;
 };
 #endif  // ZVEC_GRAPH_BEAM_AVX512
 
