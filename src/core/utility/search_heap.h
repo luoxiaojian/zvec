@@ -59,6 +59,8 @@ class SearchHeap {
     if constexpr (std::is_same_v<Heap, TopkHeap>) {
       heap.clear();
       apply_limit(heap);
+    } else if constexpr (std::is_same_v<Heap, LinearPool<float>>) {
+      heap.reset(capacity, block_size);
     } else {
       heap.reset(static_cast<int32_t>(capacity), block_size);
     }
@@ -188,8 +190,7 @@ class SearchHeap {
     } else if constexpr (std::is_same_v<Heap, LinearPool<float>> ||
                          std::is_same_v<Heap, BlockHeap>) {
       for (size_t i = 0; i < count; ++i) {
-        const auto index = static_cast<int32_t>(i);
-        if (!fn(heap.id(index), heap.dist(index))) break;
+        if (!fn(heap.id(i), heap.dist(i))) break;
       }
     } else {
       heap.for_each_sorted(count, fn);

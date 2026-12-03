@@ -50,8 +50,9 @@
 // ===========================================================================
 #pragma once
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
-#include <cstring>
 #include <vector>
 #include <zvec/ailego/internal/platform.h>
 
@@ -62,11 +63,12 @@ namespace linear_pool_impl {
 
 template <typename dist_t = float>
 struct Neighbor {
-  int id;
+  uint32_t id;
   dist_t distance;
+  bool expanded{false};
 
   Neighbor() = default;
-  Neighbor(int id, dist_t distance) : id(id), distance(distance) {}
+  Neighbor(uint32_t id, dist_t distance) : id(id), distance(distance) {}
 
   inline friend bool operator<(const Neighbor &lhs, const Neighbor &rhs) {
     return lhs.distance < rhs.distance ||
@@ -86,12 +88,10 @@ struct LinearPool {
 
   LinearPool() = default;
 
-  LinearPool(int ef, int capacity)
-      : ef_(ef), capacity_(capacity), data_(capacity_ + 1) {}
+  LinearPool(size_t ef, size_t capacity) : ef_(ef), capacity_(capacity) {}
 
   friend void swap(LinearPool &lhs, LinearPool &rhs) {
     using std::swap;
-    swap(lhs.size_, rhs.size_);
     swap(lhs.cur_, rhs.cur_);
     swap(lhs.ef_, rhs.ef_);
     swap(lhs.capacity_, rhs.capacity_);
@@ -115,127 +115,84 @@ struct LinearPool {
   // top-k size, `block_size` is ignored (kept for API parity with BlockHeap).
   // Visited-node tracking is no longer owned by the pool — the caller passes
   // a VisitFilter reference to the search loop instead.
-  void reset(int32_t capacity, int32_t /*block_size_ignored*/) {
-    size_ = cur_ = 0;
+  void reset(size_t capacity, int32_t /*block_size_ignored*/) {
+    cur_ = 0;
     ef_ = capacity;
     capacity_ = capacity;
-    const size_t required = static_cast<size_t>(capacity) + 1;
-    if (data_.size() < required) {
-      data_.resize(required);
-    }
+    // A large query window can exceed the number of reachable nodes.
+    data_.clear();
   }
 
-  ailego_force_inline int find_bsearch(dist_t dist) {
-    int lo = 0, hi = size_;
-    while (lo < hi) {
-      int mid = (lo + hi) / 2;
-      if (data_[mid].distance > dist) {
-        hi = mid;
-      } else {
-        lo = mid + 1;
-      }
-    }
-    return lo;
-    // int len = size_;
-    // int loc = 0;
-    // while (len > 1) {
-    //   int half = len / 2;
-    //   loc += (dist > data_[loc + half - 1].distance) * half;
-    //   len -= half;
-    // }
-    // return loc;
-  }
-
-  // Block-insert interface matching BlockHeap::push_block: insert each
-  // (node, distance) pair via the one-by-one sorted insert().  Used by the
-  // templated greedy_search helpers so that LinearPool can be plugged in
-  // when AVX2 is unavailable.
+  // Keep candidates ordered as each graph neighbor batch arrives.
   void push_block(const float *distances, const uint32_t *nodes,
                   int32_t block_size) {
     for (int32_t i = 0; i < block_size; ++i) {
-      insert(static_cast<int>(nodes[i]), static_cast<dist_t>(distances[i]));
+      insert(nodes[i], static_cast<dist_t>(distances[i]));
     }
   }
 
-  ailego_force_inline bool insert(int u, dist_t dist) {
-    if (size_ == capacity_ && dist >= data_[size_ - 1].distance) {
+  ailego_force_inline bool insert(uint32_t id, dist_t dist) {
+    if (capacity_ == 0 || std::isnan(dist)) {
       return false;
     }
-    int lo = find_bsearch(dist);
-    std::memmove(&data_[lo + 1], &data_[lo],
-                 (size_ - lo) * sizeof(linear_pool_impl::Neighbor<dist_t>));
-    data_[lo] = {u, dist};
-    if (size_ < capacity_) {
-      size_++;
+    if (data_.size() == capacity_) {
+      if (dist >= data_.back().distance) return false;
+      data_.pop_back();
     }
-    if (lo < cur_) {
-      cur_ = lo;
-    }
+    auto pos = std::upper_bound(
+        data_.begin(), data_.end(), dist,
+        [](dist_t score, const auto &entry) { return score < entry.distance; });
+    const size_t index = pos - data_.begin();
+    data_.emplace(pos, id, dist);
+    cur_ = std::min(cur_, index);
     return true;
   }
 
   // Insert one candidate and report whether it moves the expansion cursor
   // backwards, allowing graph-search callers to prefetch the newly exposed
   // graph row without changing the existing insert() interface.
-  ailego_force_inline bool insert_with_rewind(int u, dist_t dist,
+  ailego_force_inline bool insert_with_rewind(uint32_t id, dist_t dist,
                                               bool *rewound) {
-    const int old_cur = cur_;
-    const bool inserted = insert(u, dist);
+    const size_t old_cur = cur_;
+    const bool inserted = insert(id, dist);
     if (rewound != nullptr) {
       *rewound = inserted && cur_ < old_cur;
     }
     return inserted;
   }
 
-  int pop() {
-    set_checked(data_[cur_].id);
-    int pre = cur_;
-    while (cur_ < size_ && is_checked(data_[cur_].id)) {
-      cur_++;
-    }
-    return get_id(data_[pre].id);
+  uint32_t pop() {
+    return pop_with_next(nullptr);
   }
 
   // Pop one candidate and expose the next unexpanded id for caller-managed
   // prefetch. `next_id` is UINT32_MAX when no candidate remains.
-  int pop_with_next(uint32_t *next_id) {
-    set_checked(data_[cur_].id);
-    int pre = cur_;
-    while (cur_ < size_ && is_checked(data_[cur_].id)) {
-      cur_++;
-    }
+  uint32_t pop_with_next(uint32_t *next_id) {
+    const uint32_t id = data_[cur_].id;
+    data_[cur_].expanded = true;
+    do {
+      ++cur_;
+    } while (cur_ < data_.size() && data_[cur_].expanded);
     if (next_id != nullptr) {
-      *next_id = cur_ < size_ ? static_cast<uint32_t>(get_id(data_[cur_].id))
-                              : UINT32_MAX;
+      *next_id = has_next() ? data_[cur_].id : UINT32_MAX;
     }
-    return get_id(data_[pre].id);
+    return id;
   }
 
   bool has_next() const {
-    return cur_ < size_ && cur_ < ef_;
+    return cur_ < data_.size() && cur_ < ef_;
   }
-  int id(int i) const {
-    return get_id(data_[i].id);
+  uint32_t id(size_t i) const {
+    return data_[i].id;
   }
-  dist_type dist(int i) const {
+  dist_type dist(size_t i) const {
     return data_[i].distance;
   }
-  int size() const {
-    return size_;
+  size_t size() const {
+    return data_.size();
   }
-  int capacity() const {
+  size_t capacity() const {
     return capacity_;
-  }
-
-  constexpr static int kMask = 2147483647;
-  int get_id(int id) const {
-    return id & kMask;
-  }
-  void set_checked(int &id) {
-    id |= 1 << 31;
-  }
-  bool is_checked(int id) const {
-    return id >> 31 & 1;
   }
 
   void to_sorted(int32_t *ids, float *scores, int32_t length) const {
@@ -247,7 +204,7 @@ struct LinearPool {
     }
   }
 
-  int size_ = 0, cur_ = 0, ef_ = 0, capacity_ = 0;
+  size_t cur_ = 0, ef_ = 0, capacity_ = 0;
   std::vector<linear_pool_impl::Neighbor<dist_t>> data_;
 };
 
@@ -257,8 +214,8 @@ struct LinearPool {
 // and can be shared by Vamana and HNSW greedy search.
 template <typename PoolType, typename TopkType>
 void copy_pool_to_topk(const PoolType &pool, TopkType &topk) {
-  const int32_t n = static_cast<int32_t>(pool.size());
-  for (int32_t i = 0; i < n; ++i) {
+  const size_t n = pool.size();
+  for (size_t i = 0; i < n; ++i) {
     topk.emplace(pool.id(i), pool.dist(i));
   }
 }

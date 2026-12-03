@@ -136,9 +136,10 @@ TEST(SearchHeap, SimdPolicyUsesLayoutWithinItsWindow) {
 
 TEST(SearchHeap, ExportsExpandedGraphCandidatesAndStopsAtCallbackLimit) {
   SearchHeap heap;
-  for (size_t capacity : {4, 98304, 98305, 160}) {
+  for (size_t capacity : {4, 98304, 98305, 98304}) {
     SCOPED_TRACE(capacity);
     heap.reset_pool(capacity, 3);
+    ASSERT_EQ(0U, heap.size());
     const uint32_t ids[] = {30, 10, 20};
     const float distances[] = {3.0f, 1.0f, 2.0f};
     heap.dispatch([&](auto &active) {
@@ -163,9 +164,9 @@ TEST(SearchHeap, ExportsExpandedGraphCandidatesAndStopsAtCallbackLimit) {
       return visited.size() < 2;
     });
     EXPECT_EQ((std::vector<uint32_t>{5, 10}), visited);
-    heap.clear();
-    EXPECT_EQ(0U, heap.size());
   }
+  heap.clear();
+  EXPECT_EQ(0U, heap.size());
 }
 
 TEST(SearchHeap, WideFallbackRetainsBestCandidatesAfterExpansion) {
@@ -271,6 +272,7 @@ TEST(SearchHeap, ExecutesBeamForExpectedCpu) {
 #else
   FAIL() << "Missing beam kernels for the requested CPU profile: " << expected;
 #endif
+  exercise_selected_beam<LinearPool<float>>(size_t{1} << 31);
 }
 
 }  // namespace

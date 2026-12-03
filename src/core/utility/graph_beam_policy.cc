@@ -1,6 +1,7 @@
 // Copyright 2026-present the zvec project
 // SPDX-License-Identifier: Apache-2.0
 #include "graph_beam_policy.h"
+#include <cstdint>
 #include <ailego/internal/cpu_features.h>
 #include "graph_beam_avx2.h"
 #include "graph_beam_avx512.h"
@@ -42,7 +43,7 @@ bool graph_beam_neon_available() {
 #endif
 }
 
-GraphBeamBackend select_graph_beam([[maybe_unused]] size_t capacity) {
+GraphBeamBackend select_graph_beam(size_t capacity) {
 #if defined(ZVEC_GRAPH_BEAM_HAVE_AVX512)
   if (kMode == Mode::AUTO && capacity && capacity <= BlockBeam::kMaxCapacity &&
       graph_beam_available()) {
@@ -66,9 +67,11 @@ GraphBeamBackend select_graph_beam([[maybe_unused]] size_t capacity) {
   }
 #endif
   // The legacy BlockHeap remains available independently of the beam kernels.
-  return ailego::internal::CpuFeatures::x86_kernel_features().avx2
-             ? GraphBeamBackend::BlockHeap
-             : GraphBeamBackend::LinearPool;
+  if (capacity <= INT32_MAX &&
+      ailego::internal::CpuFeatures::x86_kernel_features().avx2) {
+    return GraphBeamBackend::BlockHeap;
+  }
+  return GraphBeamBackend::LinearPool;
 }
 
 }  // namespace zvec::core

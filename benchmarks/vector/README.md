@@ -39,8 +39,9 @@ refinement top-k can determine the window. The build option
 | AVX2 | `AUTO` on AVX2-only x86 or `AVX2` on supported x86 | 1–64 | 65–98304 | BlockHeap |
 | AArch64 NEON | `AUTO` or `NEON` on supported arm64 | 1–128 | 129–98304 | LinearPool |
 
-When no SIMD beam is available, all windows use BlockHeap on supported AVX2
-x86 and LinearPool elsewhere.
+When no SIMD beam is available, queries use BlockHeap on supported AVX2
+x86 and LinearPool elsewhere. Windows above BlockHeap's signed 32-bit
+capacity always use LinearPool, which grows as candidates are reached.
 
 On Intel Macs, `AUTO` selects from the x86 kernels available to the running
 process. On Apple silicon, `AUTO` selects the NEON pools and `LEGACY` selects

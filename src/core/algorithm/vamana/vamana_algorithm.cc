@@ -199,13 +199,12 @@ void fast_greedy_search(const EntityType &entity, HeapType &pool,
       for (uint32_t i = 0; i < count; ++i) {
         if constexpr (kPrefetchGraph) {
           bool rewound = false;
-          if (pool.insert_with_rewind(static_cast<int>(neighbor_ids[i]),
-                                      dists[i], &rewound) &&
+          if (pool.insert_with_rewind(neighbor_ids[i], dists[i], &rewound) &&
               rewound) {
             prefetch_graph_row(entity, neighbor_ids[i]);
           }
         } else {
-          pool.insert(static_cast<int>(neighbor_ids[i]), dists[i]);
+          pool.insert(neighbor_ids[i], dists[i]);
         }
       }
     } else {
