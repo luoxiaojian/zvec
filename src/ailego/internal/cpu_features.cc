@@ -21,6 +21,9 @@
 #elif defined(__x86_64__) || defined(__i386__)
 #include <cpuid.h>
 #endif
+#if defined(AILEGO_MACOS_X86_64)
+#include <sys/sysctl.h>
+#endif
 
 #if defined(__aarch64__) && defined(__linux__)
 #include <sys/auxv.h>
@@ -48,16 +51,20 @@ CpuFeatures::CpuFlags CpuFeatures::flags_;
 #if defined(_MSC_VER) && (defined(_M_IX86) || defined(_M_X64))
 CpuFeatures::CpuFlags::CpuFlags()
     : L1_ECX(0), L1_EDX(0), L7_EBX(0), L7_ECX(0), L7_EDX(0) {
-  int l1[4] = {0, 0, 0, 0};
-  int l7[4] = {0, 0, 0, 0};
-
-  __cpuidex(l1, 1, 0);
-  __cpuidex(l7, 7, 0);
-  L1_ECX = l1[2];
-  L1_EDX = l1[3];
-  L7_EBX = l7[1];
-  L7_ECX = l7[2];
-  L7_EDX = l7[3];
+  int regs[4];
+  __cpuidex(regs, 0, 0);
+  const int max_leaf = regs[0];
+  if (max_leaf >= 1) {
+    __cpuidex(regs, 1, 0);
+    L1_ECX = regs[2];
+    L1_EDX = regs[3];
+  }
+  if (max_leaf >= 7) {
+    __cpuidex(regs, 7, 0);
+    L7_EBX = regs[1];
+    L7_ECX = regs[2];
+    L7_EDX = regs[3];
+  }
 }
 #elif defined(__x86_64__) || defined(__i386__)
 CpuFeatures::CpuFlags::CpuFlags()
@@ -133,6 +140,55 @@ bool CpuFeatures::AVX2() {
 //! AVX-512 Foundation
 bool CpuFeatures::AVX512F() {
   return !!(flags_.L7_EBX & (1u << 16));
+}
+
+const CpuFeatures::X86KernelFeatures &CpuFeatures::x86_kernel_features() {
+  static const X86KernelFeatures features = [] {
+    X86KernelFeatures result;
+#if defined(__x86_64__) || defined(__i386__) || defined(_M_X64) || \
+    defined(_M_IX86)
+    const auto &f = static_flags_;
+    // XGETBV is legal only when both XSAVE and OSXSAVE are advertised.
+    constexpr uint32_t kXsave = 3u << 26;
+    if ((flags_.L1_ECX & kXsave) != kXsave || !f.AVX || !f.AVX2 || !f.SSE2 ||
+        !f.SSE3 || !f.SSSE3 || !f.SSE4_1 || !f.SSE4_2 || !f.POPCNT) {
+      return result;
+    }
+#if defined(_MSC_VER)
+    // /arch:AVX2 also permits FMA, BMI1, BMI2 and LZCNT.
+    if (!f.FMA || !f.BMI1 || !f.BMI2) return result;
+    int regs[4];
+    __cpuidex(regs, static_cast<int>(0x80000000u), 0);
+    if (static_cast<uint32_t>(regs[0]) < 0x80000001u) return result;
+    __cpuidex(regs, static_cast<int>(0x80000001u), 0);
+    if (!(static_cast<uint32_t>(regs[2]) & (1u << 5))) return result;
+    const uint32_t xcr0 = static_cast<uint32_t>(_xgetbv(0));
+#else
+    uint32_t xcr0, high;
+    __asm__ volatile("xgetbv" : "=a"(xcr0), "=d"(high) : "c"(0));
+#endif
+    result.avx2 = (xcr0 & 0x6u) == 0x6u;  // XMM and YMM.
+    if (!result.avx2 || !f.AVX512F || !f.FMA || !f.F16C) return result;
+#if defined(_MSC_VER)
+    if (!f.AVX512BW || !f.AVX512DQ || !f.AVX512VL || !f.AVX512CD) {
+      return result;
+    }
+#endif
+    result.avx512f = (xcr0 & 0xe6u) == 0xe6u;  // Also opmask and ZMM.
+#if defined(AILEGO_MACOS_X86_64)
+    // Darwin may enable opmask/ZMM lazily after the first AVX-512 instruction.
+    if (!result.avx512f) {
+      int enabled = 0;
+      size_t bytes = sizeof(enabled);
+      result.avx512f = sysctlbyname("hw.optional.avx512f", &enabled, &bytes,
+                                    nullptr, 0) == 0 &&
+                       bytes == sizeof(enabled) && enabled != 0;
+    }
+#endif
+#endif
+    return result;
+  }();
+  return features;
 }
 
 //! AVX-512 DQ (Double/Quad granular) Instructions

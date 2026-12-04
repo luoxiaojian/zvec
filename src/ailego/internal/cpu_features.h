@@ -58,6 +58,14 @@ class CpuFeatures {
   //! AVX-512 Foundation
   static bool AVX512F();
 
+  // Executable compiler targets, including the OS register state and the
+  // additional instructions implied by -mavx2/-mavx512f or MSVC /arch.
+  struct X86KernelFeatures {
+    bool avx2{false};
+    bool avx512f{false};
+  };
+  static const X86KernelFeatures &x86_kernel_features();
+
   //! AVX-512 DQ (Double/Quad granular) Instructions
   static bool AVX512DQ();
 
