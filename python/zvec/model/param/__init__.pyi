@@ -33,6 +33,8 @@ __all__: list[str] = [
     "QuantizerParam",
     "QueryParam",
     "SegmentOption",
+    "SymphonyQGIndexParam",
+    "SymphonyQGQueryParam",
     "VectorIndexParam",
 ]
 
@@ -509,6 +511,63 @@ class HnswQueryParam(QueryParam):
         """
         int: Override of prefetch cache lines per vector (0=auto).
         """
+
+class SymphonyQGIndexParam(VectorIndexParam):
+    """Build a Symphony QG index for dense FP32 vectors with one-bit graph edges.
+
+    ANN scores are squared L2 distances to the original vectors with
+    ``storage_bits=0`` (default) or to FP16-rounded vectors with ``16``.
+    With ``4``, scores are 4-bit RaBitQ distance estimates. Fetch returns the
+    original FP32 vectors in all modes. The default build uses
+    ``ef_construction=200``, ``init="pipnn"``, and ``seed=42``. The alternative
+    initialization is ``"random"``.
+    """
+
+    def __init__(
+        self,
+        metric_type: zvec._zvec.typing.MetricType = ...,
+        ef_construction: int = 200,
+        *,
+        storage_bits: typing.Literal[0, 16, 4] = 0,
+        init: typing.Literal["pipnn", "random"] = "pipnn",
+        seed: int = 42,
+    ) -> None: ...
+    @property
+    def ef_construction(self) -> int: ...
+    @property
+    def storage_bits(self) -> int: ...
+    @property
+    def init(self) -> str: ...
+    @property
+    def seed(self) -> int: ...
+    def to_dict(self) -> dict: ...
+
+class SymphonyQGQueryParam(QueryParam):
+    """Search Symphony QG with a candidate count of ``ef=100`` by default.
+
+    ``distance_ratio=0`` disables early stopping. A finite ratio of at least
+    one stops the search once k results exist and the next candidate estimate
+    exceeds the kth squared distance times the ratio. ``use_landmarks=True``
+    selects a query-dependent starting point for FP32 and FP16 object storage
+    and defaults to false. ``is_linear=True`` computes exact squared L2
+    distances against the original FP32 vectors in every storage mode.
+    """
+
+    def __init__(
+        self,
+        ef: int = 100,
+        *,
+        radius: float = ...,
+        is_linear: bool = False,
+        distance_ratio: float = 0.0,
+        use_landmarks: bool = False,
+    ) -> None: ...
+    @property
+    def ef(self) -> int: ...
+    @property
+    def distance_ratio(self) -> float: ...
+    @property
+    def use_landmarks(self) -> bool: ...
 
 class HnswRabitqIndexParam(VectorIndexParam):
     """

@@ -204,6 +204,8 @@ class IndexType:
 
       DISKANN
 
+      SYMPHONY_QG
+
       VAMANA
 
       INVERT
@@ -220,10 +222,11 @@ class IndexType:
     IVF: typing.ClassVar[IndexType]  # value = <IndexType.IVF: 2>
     IVF_RABITQ: typing.ClassVar[IndexType]  # value = <IndexType.IVF_RABITQ: 7>
     UNDEFINED: typing.ClassVar[IndexType]  # value = <IndexType.UNDEFINED: 0>
+    SYMPHONY_QG: typing.ClassVar[IndexType]  # value = <IndexType.SYMPHONY_QG: 8>
     VAMANA: typing.ClassVar[IndexType]  # value = <IndexType.VAMANA: 6>
     __members__: typing.ClassVar[
         dict[str, IndexType]
-    ]  # value = {'UNDEFINED': <IndexType.UNDEFINED: 0>, 'HNSW': <IndexType.HNSW: 1>, 'IVF': <IndexType.IVF: 2>, 'IVF_RABITQ': <IndexType.IVF_RABITQ: 7>, 'FLAT': <IndexType.FLAT: 3>, 'HNSW_RABITQ': <IndexType.HNSW_RABITQ: 4>, 'DISKANN': <IndexType.DISKANN: 5>, 'VAMANA': <IndexType.VAMANA: 6>, 'INVERT': <IndexType.INVERT: 10>, 'FTS': <IndexType.FTS: 11>}
+    ]  # value = {'UNDEFINED': <IndexType.UNDEFINED: 0>, 'HNSW': <IndexType.HNSW: 1>, 'IVF': <IndexType.IVF: 2>, 'IVF_RABITQ': <IndexType.IVF_RABITQ: 7>, 'FLAT': <IndexType.FLAT: 3>, 'HNSW_RABITQ': <IndexType.HNSW_RABITQ: 4>, 'DISKANN': <IndexType.DISKANN: 5>, 'VAMANA': <IndexType.VAMANA: 6>, 'SYMPHONY_QG': <IndexType.SYMPHONY_QG: 8>, 'INVERT': <IndexType.INVERT: 10>, 'FTS': <IndexType.FTS: 11>}
 
     def __eq__(self, other: typing.Any) -> bool: ...
     def __getstate__(self) -> int: ...

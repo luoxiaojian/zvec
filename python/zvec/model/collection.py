@@ -42,6 +42,7 @@ from .param import (
     IVFIndexParam,
     IvfRabitqIndexParam,
     OptimizeOption,
+    SymphonyQGIndexParam,
 )
 from .param.query import Query
 from .schema import CollectionSchema, CollectionStats, FieldSchema
@@ -192,6 +193,7 @@ class Collection:
         index_param: Union[
             HnswIndexParam,
             HnswRabitqIndexParam,
+            SymphonyQGIndexParam,
             IvfRabitqIndexParam,
             IVFIndexParam,
             FlatIndexParam,
@@ -202,13 +204,13 @@ class Collection:
     ) -> None:
         """Create an index on a field.
 
-        Vector index types (HNSW, HNSW_RABITQ, IVF, IVF_RABITQ, FLAT) can only be applied to vector fields.
+        Vector index types (HNSW, HNSW_RABITQ, SYMPHONY_QG, IVF, IVF_RABITQ, FLAT) can only be applied to vector fields.
         Inverted index (`InvertIndexParam`) is for scalar fields.
         FTS index (`FtsIndexParam`) is for full-text search on STRING fields.
 
         Args:
             field_name (str): Name of the field to index.
-            index_param (Union[HnswIndexParam, HnswRabitqIndexParam, IvfRabitqIndexParam, IVFIndexParam, FlatIndexParam, InvertIndexParam, FtsIndexParam]):
+            index_param (Union[HnswIndexParam, HnswRabitqIndexParam, SymphonyQGIndexParam, IvfRabitqIndexParam, IVFIndexParam, FlatIndexParam, InvertIndexParam, FtsIndexParam]):
                 Index configuration.
             option (Optional[IndexOption], optional): Index creation options.
                 Defaults to ``IndexOption()``.

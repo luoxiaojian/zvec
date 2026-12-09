@@ -38,10 +38,8 @@ namespace core {
 // where the pool is full and we need to filter a block of candidates against
 // the current distance threshold. The intrinsics are confined to
 // block_heap.cc and guarded with `#if defined(__AVX2__)`, so this header is
-// always safe to include. Callers MUST gate the invocation of BlockHeap-based
-// code paths on a runtime CpuFeatures::AVX2 check to avoid illegal
-// instructions when running on a low-arch machine with a binary built on a
-// higher-arch host.
+// always safe to include. SearchHeap selects this pool using
+// CpuFeatures::StaticFlags::supports_avx2_target().
 struct BlockHeap {
   BlockHeap() = default;
   ~BlockHeap() = default;
@@ -68,6 +66,14 @@ struct BlockHeap {
   // Is there an unpopped candidate?
   bool has_next() const {
     return cur_ < data_.size();
+  }
+
+  std::pair<uint32_t, float> peek() const {
+    return data_[cur_];
+  }
+  // Worst retained distance, valid for a nonempty full pool.
+  float top_dist() const {
+    return data_.back().second;
   }
 
   // Pop the closest unpopped candidate id (without the check bit).

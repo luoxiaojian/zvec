@@ -214,6 +214,9 @@ thread_local static std::array<core::IndexContext::Pointer,
                                (magic_enum::enum_count<IndexType>() - 1) * 2>
     context_list;
 
+constexpr size_t kSymphonyQGContextSlot =
+    (static_cast<size_t>(IndexType::kSymphonyQG) - 1) * 2;
+
 
 bool Index::init_context() {
   context_index_ = (magic_enum::enum_integer(param_.index_type) - 1) * 2 +
@@ -259,6 +262,13 @@ Index::ThreadDiskAnnContexts &Index::thread_diskann_contexts() {
 }
 
 Index::QueryContext::QueryContext(Index &index) : index_(index) {
+  if (index_.param_.index_type == IndexType::kSymphonyQG) {
+    // A filter may run another query on this thread. Lend out the scratch
+    // buffer for this call so the nested traversal gets its own beam.
+    owned_ = std::move(context_list[kSymphonyQGContextSlot]);
+    status_ = owned_ ? 0 : index_.streamer_->create_context_with_status(owned_);
+    return;
+  }
   const auto &registry = index_.diskann_contexts_;
   if (!registry) {
     context_ = &index_.acquire_context();
@@ -273,21 +283,24 @@ Index::QueryContext::QueryContext(Index &index) : index_(index) {
   {
     std::lock_guard<std::mutex> lock(registry->mutex);
     auto slot = registry->idle.find(std::this_thread::get_id());
-    if (slot != registry->idle.end()) diskann_ = std::move(slot->second);
+    if (slot != registry->idle.end()) owned_ = std::move(slot->second);
   }
-  status_ =
-      diskann_ ? 0 : index_.streamer_->create_context_with_status(diskann_);
+  status_ = owned_ ? 0 : index_.streamer_->create_context_with_status(owned_);
 }
 
 Index::QueryContext::~QueryContext() {
+  if (index_.param_.index_type == IndexType::kSymphonyQG) {
+    if (reusable_) context_list[kSymphonyQGContextSlot] = std::move(owned_);
+    return;
+  }
   const auto &registry = index_.diskann_contexts_;
-  if (!reusable_ || !diskann_ || !registry ||
+  if (!reusable_ || !owned_ || !registry ||
       Index::thread_diskann_contexts().latest.lock() != registry)
     return;
   try {
     std::lock_guard<std::mutex> lock(registry->mutex);
     auto &slot = registry->idle[std::this_thread::get_id()];
-    if (!slot) slot = std::move(diskann_);
+    if (!slot) slot = std::move(owned_);
   } catch (const std::bad_alloc &) {
     // Reuse is optional. The result has already succeeded.
   }
@@ -760,6 +773,8 @@ int Index::close() {
   // own cloned storage segments, so leaving the current thread's context in
   // the cache after Close would keep the buffer pool (and its metadata/pages)
   // alive until another IVF search or thread exit.
+  if (param_.index_type == IndexType::kSymphonyQG)
+    context_list[kSymphonyQGContextSlot].reset();
   if (context_index_ < context_list.size()) {
     context_list[context_index_].reset();
     context_index_ = std::numeric_limits<size_t>::max();
@@ -786,6 +801,9 @@ int Index::flush() {
   if (is_read_only_) {
     LOG_ERROR("Cannot flush read-only index");
     return core::IndexError_Runtime;
+  }
+  if (param_.index_type == IndexType::kSymphonyQG && !is_trained_) {
+    return train();
   }
   if (ailego_unlikely(streamer_->flush(0) != 0)) {
     LOG_ERROR("Failed to flush streamer");
@@ -1586,7 +1604,11 @@ int Index::merge(const std::vector<Index::Pointer> &indexes,
     return core::IndexError_Unsupported;
   }
   for (const auto &index : indexes) {
-    if (index && index->param_.index_type == IndexType::kFlat &&
+    if (!index) return core::IndexError_InvalidArgument;
+    if (index->param_.index_type == IndexType::kSymphonyQG &&
+        (!index->is_open_ || !index->is_trained_))
+      return core::IndexError_NoReady;
+    if (index->param_.index_type == IndexType::kFlat &&
         index->param_.use_external_vector) {
       return core::IndexError_Unsupported;
     }
@@ -1712,7 +1734,8 @@ int Index::merge(const std::vector<Index::Pointer> &indexes,
     LOG_ERROR("Failed to reduce");
     return core::IndexError_Runtime;
   }
-  is_trained_ = true;
+  // SymphonyQG publishes its immutable reader after the builder is dumped.
+  if (param_.index_type != IndexType::kSymphonyQG) is_trained_ = true;
   return 0;
 }
 

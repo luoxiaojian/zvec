@@ -108,6 +108,14 @@ class FlatBeamStorage {
   uint32_t next_id() const {
     return state_.storage->ids[state_.cursor];
   }
+  std::pair<uint32_t, float> peek() const {
+    return {state_.storage->ids[state_.cursor],
+            state_.storage->scores[state_.cursor]};
+  }
+  // Valid only when the pool is full.
+  float top_dist() const {
+    return state_.storage->scores[state_.capacity - 1];
+  }
 
   uint32_t pop() {
     const uint32_t id = next_id();
@@ -132,10 +140,6 @@ class FlatBeamStorage {
   static constexpr float kUnused = kBeamPadding<Lanes>;
   bool full() const {
     return state_.size == state_.capacity;
-  }
-  // Valid only when the pool is full.
-  float top_dist() const {
-    return state_.storage->scores[state_.capacity - 1];
   }
   // The score must not be NaN.
   bool admits(float score) const {
@@ -192,6 +196,15 @@ class BlockBeamStorage {
     const Block &block = *order_[cursor_];
     return block.ids[ailego_ctz32(block.pending)];
   }
+  std::pair<uint32_t, float> peek() const {
+    const Block &block = *order_[cursor_];
+    const auto pos = ailego_ctz32(block.pending);
+    return {block.ids[pos], block.scores[pos]};
+  }
+  // Valid only when the pool is full.
+  float top_dist() const {
+    return maxima_[count_ - 1];
+  }
 
   uint32_t pop() {
     const uint32_t id = next_id();
@@ -220,10 +233,6 @@ class BlockBeamStorage {
  protected:
   bool full() const {
     return size_ == capacity_;
-  }
-  // Valid only when the pool is full.
-  float top_dist() const {
-    return maxima_[count_ - 1];
   }
   // The score must not be NaN.
   bool admits(float score) const {

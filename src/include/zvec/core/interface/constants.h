@@ -66,6 +66,9 @@ inline constexpr uint32_t kDefaultIvfRabitqNumLists = 1024;
 inline constexpr uint32_t kDefaultIvfRabitqNumProbes = 10;
 inline constexpr float kDefaultIvfRabitqRefineScaleFactor = 10.0f;
 
+inline constexpr uint32_t kDefaultSymphonyQGEfConstruction = 200;
+inline constexpr uint32_t kDefaultSymphonyQGEfSearch = 100;
+
 // Vamana: build.
 inline constexpr uint32_t kDefaultVamanaMaxDegree = 64;
 inline constexpr uint32_t kDefaultVamanaBuildListSize = 100;

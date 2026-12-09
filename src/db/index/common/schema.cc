@@ -49,9 +49,9 @@ std::unordered_set<DataType> support_sparse_vector_type = {
 };
 
 std::unordered_set<IndexType> support_dense_vector_index = {
-    IndexType::FLAT,  IndexType::HNSW,       IndexType::HNSW_RABITQ,
-    IndexType::IVF,   IndexType::IVF_RABITQ, IndexType::DISKANN,
-    IndexType::VAMANA};
+    IndexType::FLAT,   IndexType::HNSW,       IndexType::HNSW_RABITQ,
+    IndexType::IVF,    IndexType::IVF_RABITQ, IndexType::DISKANN,
+    IndexType::VAMANA, IndexType::SYMPHONY_QG};
 
 std::unordered_set<IndexType> support_sparse_vector_index = {IndexType::FLAT,
                                                              IndexType::HNSW};
@@ -133,10 +133,18 @@ Status FieldSchema::validate() const {
           return Status::InvalidArgument(
               "Invalid schema for field[", name_,
               "]: dense vectors support "
-              "FLAT/HNSW/HNSW_RABITQ/IVF/IVF_RABITQ/DISKANN/VAMANA "
+              "FLAT/HNSW/HNSW_RABITQ/IVF/IVF_RABITQ/DISKANN/VAMANA/SYMPHONY_QG "
               "index_type; got ",
               IndexTypeCodeBook::AsString(index_params_->type()));
         }
+      }
+
+      if (index_params_->type() == IndexType::SYMPHONY_QG &&
+          (!dynamic_cast<const SymphonyQGIndexParams *>(vector_index_params) ||
+           data_type_ != DataType::VECTOR_FP32)) {
+        return Status::InvalidArgument(
+            "Invalid schema for field[", name_,
+            "]: SYMPHONY_QG requires SymphonyQGIndexParams and VECTOR_FP32");
       }
 
       if (index_params_->type() == IndexType::HNSW_RABITQ ||

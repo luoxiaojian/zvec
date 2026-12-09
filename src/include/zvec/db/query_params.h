@@ -13,9 +13,11 @@
 // limitations under the License.
 #pragma once
 
+#include <cmath>
 #include <memory>
 #include <string>
 #include <zvec/core/interface/constants.h>
+#include <zvec/db/status.h>
 #include <zvec/db/type.h>
 #include <zvec/export.h>
 
@@ -152,6 +154,62 @@ class ZVEC_API IVFQueryParams : public QueryParams {
 
  private:
   int nprobe_;
+};
+
+class ZVEC_API SymphonyQGQueryParams : public QueryParams {
+ public:
+  explicit SymphonyQGQueryParams(
+      int ef = core_interface::kDefaultSymphonyQGEfSearch,
+      float radius = core_interface::kDefaultQueryRadius,
+      bool is_linear = core_interface::kDefaultQueryIsLinear,
+      float distance_ratio = 0.0f, bool use_landmarks = false)
+      : QueryParams(IndexType::SYMPHONY_QG),
+        ef_(ef),
+        distance_ratio_(distance_ratio),
+        use_landmarks_(use_landmarks) {
+    set_radius(radius);
+    set_is_linear(is_linear);
+  }
+
+  int ef() const {
+    return ef_;
+  }
+  void set_ef(int value) {
+    ef_ = value;
+  }
+  float distance_ratio() const {
+    return distance_ratio_;
+  }
+  void set_distance_ratio(float value) {
+    distance_ratio_ = value;
+  }
+  bool use_landmarks() const {
+    return use_landmarks_;
+  }
+  void set_use_landmarks(bool value) {
+    use_landmarks_ = value;
+  }
+
+  Status validate() const {
+    if (ef_ < 1) {
+      return Status::InvalidArgument("SYMPHONY_QG ef must be positive");
+    }
+    if (distance_ratio_ != 0.0f &&
+        (!std::isfinite(distance_ratio_) || distance_ratio_ < 1.0f)) {
+      return Status::InvalidArgument(
+          "SYMPHONY_QG distance_ratio must be zero or finite and at least one");
+    }
+    if (is_using_refiner()) {
+      return Status::InvalidArgument(
+          "SYMPHONY_QG does not support external refinement");
+    }
+    return Status::OK();
+  }
+
+ private:
+  int ef_;
+  float distance_ratio_;
+  bool use_landmarks_;
 };
 
 class ZVEC_API HnswRabitqQueryParams : public QueryParams {

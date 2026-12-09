@@ -29,8 +29,14 @@ enum class IndexType : uint32_t {
   DISKANN = 5,
   VAMANA = 6,
   IVF_RABITQ = 7,
+  SYMPHONY_QG = 8,
   INVERT = 10,
   FTS = 11,
+};
+
+enum class SymphonyQGInitialization : uint32_t {
+  PIPNN = 0,
+  RANDOM = 1,
 };
 
 /*

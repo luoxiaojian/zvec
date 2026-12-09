@@ -103,6 +103,7 @@ Examples:
       .value("FLAT", IndexType::FLAT)
       .value("HNSW_RABITQ", IndexType::HNSW_RABITQ)
       .value("DISKANN", IndexType::DISKANN)
+      .value("SYMPHONY_QG", IndexType::SYMPHONY_QG)
       .value("VAMANA", IndexType::VAMANA)
       .value("INVERT", IndexType::INVERT)
       .value("FTS", IndexType::FTS);

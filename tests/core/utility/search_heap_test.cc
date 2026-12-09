@@ -72,8 +72,8 @@ TEST(SearchHeap, ExportsLinearPoolWithoutMaterializingTopk) {
 
 TEST(SearchHeap, SelectsAndExecutesPoolAtWindowBoundaries) {
   const auto &cpu = ailego::internal::CpuFeatures::static_flags_;
-  const auto &fallback =
-      cpu.AVX2 ? typeid(BlockHeap) : typeid(LinearPool<float>);
+  const auto &fallback = cpu.supports_avx2_target() ? typeid(BlockHeap)
+                                                    : typeid(LinearPool<float>);
   const std::type_info *flat = &fallback;
   const std::type_info *block = &fallback;
   // Both FlatBeam layouts cover windows up to 128. AVX2-only x86 CPUs keep

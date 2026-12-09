@@ -60,7 +60,7 @@ class ZVEC_API IndexParams {
     return type_ == IndexType::FLAT || type_ == IndexType::HNSW ||
            type_ == IndexType::HNSW_RABITQ || type_ == IndexType::IVF ||
            type_ == IndexType::IVF_RABITQ || type_ == IndexType::DISKANN ||
-           type_ == IndexType::VAMANA;
+           type_ == IndexType::VAMANA || type_ == IndexType::SYMPHONY_QG;
   }
 
   IndexType type() const {
@@ -389,6 +389,81 @@ class ZVEC_API HnswIndexParams : public VectorIndexParams {
   bool use_contiguous_memory_{false};
   bool use_flat_contiguous_memory_{false};
   DataType flat_data_type_{DataType::VECTOR_FP32};
+};
+
+class ZVEC_API SymphonyQGIndexParams : public VectorIndexParams {
+ public:
+  explicit SymphonyQGIndexParams(
+      MetricType metric_type = MetricType::L2,
+      int ef_construction = core_interface::kDefaultSymphonyQGEfConstruction,
+      uint32_t storage_bits = 0,
+      SymphonyQGInitialization initialization = SymphonyQGInitialization::PIPNN,
+      uint32_t seed = 42)
+      : VectorIndexParams(IndexType::SYMPHONY_QG, metric_type),
+        ef_construction_(ef_construction),
+        storage_bits_(storage_bits),
+        initialization_(initialization),
+        seed_(seed) {}
+
+  Ptr clone() const override {
+    return std::make_shared<SymphonyQGIndexParams>(*this);
+  }
+
+  bool operator==(const IndexParams &other) const override {
+    const auto *rhs = dynamic_cast<const SymphonyQGIndexParams *>(&other);
+    return rhs && metric_type_ == rhs->metric_type_ &&
+           quantize_type_ == rhs->quantize_type_ &&
+           ef_construction_ == rhs->ef_construction_ &&
+           storage_bits_ == rhs->storage_bits_ &&
+           initialization_ == rhs->initialization_ && seed_ == rhs->seed_;
+  }
+
+  std::string to_string() const override {
+    return vector_index_params_to_string("SymphonyQGIndexParams", metric_type_,
+                                         quantize_type_) +
+           ",ef_construction:" + std::to_string(ef_construction_) +
+           ",storage_bits:" + std::to_string(storage_bits_) +
+           ",init:" + initialization_name() + ",seed:" + std::to_string(seed_) +
+           "}";
+  }
+
+  Status validate() const override;
+  int ef_construction() const {
+    return ef_construction_;
+  }
+  uint32_t storage_bits() const {
+    return storage_bits_;
+  }
+  SymphonyQGInitialization initialization() const {
+    return initialization_;
+  }
+  uint32_t seed() const {
+    return seed_;
+  }
+
+  const char *initialization_name() const {
+    return initialization_ == SymphonyQGInitialization::RANDOM ? "random"
+                                                               : "pipnn";
+  }
+
+  void set_ef_construction(int value) {
+    ef_construction_ = value;
+  }
+  void set_storage_bits(uint32_t value) {
+    storage_bits_ = value;
+  }
+  void set_initialization(SymphonyQGInitialization value) {
+    initialization_ = value;
+  }
+  void set_seed(uint32_t value) {
+    seed_ = value;
+  }
+
+ private:
+  int ef_construction_;
+  uint32_t storage_bits_;
+  SymphonyQGInitialization initialization_;
+  uint32_t seed_;
 };
 
 class ZVEC_API HnswRabitqIndexParams : public VectorIndexParams {

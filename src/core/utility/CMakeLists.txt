@@ -6,24 +6,14 @@ if(NOT APPLE)
       "-Wl,--exclude-libs,libparquet.a:libarrow.a:libarrow_bundled_dependencies.a")
 endif()
 
-# block_heap.cc uses AVX2 intrinsics (guarded by __AVX2__) for its
-# push_block fast path. When the host toolchain supports it, compile this
-# source with an AVX2-capable -march so the AVX2 codegen is enabled. On
-# other hosts the scalar fallback inside __AVX2__ guards is compiled
-# instead, and callers runtime-gate invocation on CpuFeatures::AVX2.
-if(NOT ANDROID AND AUTO_DETECT_ARCH)
-  if(HOST_ARCH MATCHES "^(x86|x64)$")
-    setup_compiler_march_for_x86(
-      _BLOCK_HEAP_MARCH_SSE _BLOCK_HEAP_MARCH_AVX2
-      _BLOCK_HEAP_MARCH_AVX512 _BLOCK_HEAP_MARCH_AVX512FP16)
-    if(_BLOCK_HEAP_MARCH_AVX2)
-      set_source_files_properties(
-        ${CMAKE_CURRENT_SOURCE_DIR}/block_heap.cc
-        PROPERTIES
-        COMPILE_FLAGS "${_BLOCK_HEAP_MARCH_AVX2}"
-      )
-    endif()
-  endif()
+# BlockHeap is the graph-search fallback on AVX2. Share BatchTopK's probed
+# flags so the compiler cannot emit extra Haswell instructions such as BMI1.
+if(AUTO_DETECT_ARCH AND NOT ANDROID AND ZVEC_TOPK_TARGET_X86 AND ZVEC_BATCH_TOPK_HAVE_AVX2)
+  get_source_file_property(_block_heap_flags "${PROJECT_ROOT_DIR}/src/turbo/topk/batch_topk_avx2.cc"
+    DIRECTORY "${PROJECT_ROOT_DIR}/src/turbo" COMPILE_FLAGS)
+  set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/block_heap.cc"
+    DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" "${PROJECT_ROOT_DIR}/src/core"
+    PROPERTIES COMPILE_FLAGS "${_block_heap_flags}")
 endif()
 
 cc_library(

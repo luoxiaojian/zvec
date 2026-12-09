@@ -97,7 +97,7 @@ class SearchHeap {
       return;
     }
 #endif
-    if (cpu.AVX2) {
+    if (cpu.supports_avx2_target()) {
       reset<BlockHeap>(capacity, block_size);
     } else {
       reset<LinearPool<float>>(capacity, block_size);

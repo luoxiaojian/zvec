@@ -1,0 +1,596 @@
+--- a/include/rabitqlib/index/symqg/qg.hpp
++++ b/include/rabitqlib/index/symqg/qg.hpp
+@@ -320,6 +320,14 @@
+         const float* k1xsumq = nullptr
+     );
+
++    // Read-only export of a built graph for segmented index containers.
++    [[nodiscard]] const char* edge_packet(PID id) const { return get_batch_data(id); }
++    [[nodiscard]] size_t edge_packet_bytes() const { return row_offset_ - batch_data_offset_; }
++    [[nodiscard]] Rotator<float>& rotator() { return *rotator_; }
++    [[nodiscard]] const std::vector<float>& centroid() const { return centroid_; }
++    [[nodiscard]] const char* object(PID id) const { return get_row_data(id); }
++    [[nodiscard]] size_t object_bytes() const { return batch_data_offset_; }
++
+     [[nodiscard]] size_t padded_dim() const { return this->padded_dim_; }
+ };
+
+--- a/include/rabitqlib/index/symqg/qg_builder.hpp
++++ b/include/rabitqlib/index/symqg/qg_builder.hpp
+@@ -1,4 +1,6 @@
+ #pragma once
++
++#include "zvec_rabitq_qg_build.h"
+
+ #include <cstddef>
+ #include <cstdint>
+@@ -54,6 +56,7 @@
+     QuantizedGraph<float>& qg_;
+     size_t ef_build_;  // size of search pool for indexing
+     size_t num_threads_;
++    zvec_qg::RunWorkers run_workers_;
+     size_t num_nodes_;
+     size_t dim_;
+     size_t degree_bound_;  // degree bound for qg, multiple of 32
+@@ -104,7 +107,8 @@
+         uint32_t ef_build,
+         size_t num_threads,
+         uint32_t seed = std::random_device{}(),
+-        bool cache_vectors = false
++        bool cache_vectors = false,
++        const zvec_qg::RunWorkers& run_workers = {}
+     );
+
+    public:
+@@ -115,7 +119,8 @@
+         size_t num_threads = std::numeric_limits<size_t>::max(),
+         QGInitialization init = QGInitialization::PiPNN,
+         uint32_t seed = std::random_device{}(),
+-        bool cache_vectors = false
++        bool cache_vectors = false,
++        const zvec_qg::RunWorkers& run_workers = {}
+     );
+
+     // Preserve the seeded random-initialization overload used before PiPNN.
+--- a/include/rabitqlib/index/symqg/detail/pipnn.hpp
++++ b/include/rabitqlib/index/symqg/detail/pipnn.hpp
+@@ -1,4 +1,6 @@
+ #pragma once
++
++#include "zvec_rabitq_qg_build.h"
+
+ #include <cstddef>
+ #include <limits>
+@@ -21,7 +23,8 @@
+     size_t dim,
+     size_t degree,
+     MetricType metric = METRIC_L2,
+-    size_t num_threads = std::numeric_limits<size_t>::max()
++    size_t num_threads = std::numeric_limits<size_t>::max(),
++    const zvec_qg::RunWorkers& run_workers = {}
+ );
+
+ }  // namespace rabitqlib::symqg::detail
+--- a/src/index/qg_builder.cpp
++++ b/src/index/qg_builder.cpp
+@@ -1,6 +1,6 @@
+ #include "rabitqlib/index/symqg/qg_builder.hpp"
+
+-#include <omp.h>
++#include "zvec_rabitq_qg_parallel.h"
+
+ #include <algorithm>
+ #include <atomic>
+@@ -45,11 +45,13 @@
+     uint32_t ef_build,
+     size_t num_threads,
+     uint32_t seed,
+-    bool cache_vectors
++    bool cache_vectors,
++    const zvec_qg::RunWorkers& run_workers
+ )
+     : qg_{index}
+     , ef_build_{ef_build}
+     , num_threads_{resolve_num_threads(num_threads)}
++    , run_workers_(run_workers)
+     , num_nodes_{qg_.num_vertices()}
+     , dim_{qg_.dimension()}
+     , degree_bound_(qg_.degree_bound())
+@@ -66,9 +68,10 @@
+     size_t num_threads,
+     QGInitialization init,
+     uint32_t seed,
+-    bool cache_vectors
++    bool cache_vectors,
++    const zvec_qg::RunWorkers& run_workers
+ )
+-    : QGBuilder(index, ef_build, num_threads, seed, cache_vectors) {
++    : QGBuilder(index, ef_build, num_threads, seed, cache_vectors, run_workers) {
+     if (init != QGInitialization::PiPNN && init != QGInitialization::Random) {
+         throw std::invalid_argument("Unknown QG initialization");
+     }
+@@ -94,7 +97,7 @@
+     }
+     if (seeded_) {
+         auto initial = detail::build_initial_graph(
+-            data, num_nodes_, dim_, degree_bound_, qg_.metric_type_, num_threads_
++            data, num_nodes_, dim_, degree_bound_, qg_.metric_type_, num_threads_, run_workers_
+         );
+         initialize_seed(data, initial.offsets, initial.neighbors);
+     } else {
+@@ -130,16 +133,14 @@
+     initialize_storage(data);
+     {
+         index_detail::ParallelException failure;
+-#pragma omp parallel num_threads(num_threads_)
+-        {
+-            auto& worker = workers_[static_cast<size_t>(omp_get_thread_num())];
++        zvec_qg::parallel_ranges(run_workers_, num_threads_, num_nodes_,
++                                 [&](size_t slot, size_t first, size_t last) {
++            auto& worker = workers_[slot];
+             auto& ids = worker.neighbor_ids;
+             try {
+                 ids.reserve(degree_bound_);
+             } catch (...) { failure.capture(); }
+-#pragma omp for schedule(dynamic)
+-            for (std::ptrdiff_t index = 0; index < static_cast<std::ptrdiff_t>(num_nodes_);
+-                 ++index) {
++            for (size_t index = first; index < last; ++index) {
+                 if (failure.failed()) {
+                     continue;
+                 }
+@@ -155,7 +156,7 @@
+                     write_row(static_cast<PID>(i), worker);
+                 } catch (...) { failure.capture(); }
+             }
+-        }
++        });
+         failure.rethrow();
+     }
+ }
+@@ -175,11 +176,10 @@
+     std::atomic<bool> flag(false);
+     {
+         index_detail::ParallelException failure;
+-#pragma omp parallel for num_threads(num_threads_)
+-        for (std::ptrdiff_t index = 0; index < static_cast<std::ptrdiff_t>(num_nodes_);
+-             ++index) {
++        zvec_qg::parallel_rows(run_workers_, num_threads_, num_nodes_,
++                               [&](size_t, size_t index) {
+             if (failure.failed()) {
+-                continue;
++                return;
+             }
+             try {
+                 const size_t i = static_cast<size_t>(index);
+@@ -191,7 +191,7 @@
+                     edges.emplace(nei.id);
+                 }
+             } catch (...) { failure.capture(); }
+-        }
++        });
+         failure.rethrow();
+     }
+     return flag;
+@@ -294,11 +294,10 @@
+         cache_->rotated_vectors.resize(num_nodes_ * padded_dim);
+         {
+             index_detail::ParallelException failure;
+-#pragma omp parallel for num_threads(num_threads_) schedule(static)
+-            for (std::ptrdiff_t index = 0; index < static_cast<std::ptrdiff_t>(num_nodes_);
+-                 ++index) {
++            zvec_qg::parallel_rows(run_workers_, num_threads_, num_nodes_,
++                                   [&](size_t, size_t index) {
+                 if (failure.failed()) {
+-                    continue;
++                    return;
+                 }
+                 try {
+                     const size_t id = static_cast<size_t>(index);
+@@ -309,7 +308,7 @@
+                         qg_.rotator_->rotate(qg_.get_vector(id), row);
+                     }
+                 } catch (...) { failure.capture(); }
+-            }
++            });
+             failure.rethrow();
+         }
+         cache_->queries.clear();
+@@ -458,16 +457,15 @@
+ void QGBuilder::search_new_neighbors(bool record_pruned) {
+     {
+         index_detail::ParallelException failure;
+-#pragma omp parallel for num_threads(num_threads_) schedule(dynamic)
+-        for (std::ptrdiff_t index = 0; index < static_cast<std::ptrdiff_t>(num_nodes_);
+-             ++index) {
++        zvec_qg::parallel_rows(run_workers_, num_threads_, num_nodes_,
++                               [&](size_t slot, size_t index) {
+             if (failure.failed()) {
+-                continue;
++                return;
+             }
+             try {
+                 const size_t i = static_cast<size_t>(index);
+                 PID cur_id = i;
+-                auto& worker = workers_[static_cast<size_t>(omp_get_thread_num())];
++                auto& worker = workers_[slot];
+                 CandidateList& candidates = worker.candidates;
+                 candidates.clear();
+                 VisitedSet& vis = worker.visited;
+@@ -508,7 +506,7 @@
+                 new_neighbors_[cur_id].reserve(degree_bound_);
+                 heuristic_prune(cur_id, candidates, new_neighbors_[cur_id], record_pruned);
+             } catch (...) { failure.capture(); }
+-        }
++        });
+         failure.rethrow();
+     }
+ }
+@@ -523,11 +521,10 @@
+     // destination row here races with another worker reading that row as its source.
+     {
+         index_detail::ParallelException failure;
+-#pragma omp parallel for num_threads(num_threads_) schedule(dynamic)
+-        for (std::ptrdiff_t index = 0; index < static_cast<std::ptrdiff_t>(num_nodes_);
+-             ++index) {
++        zvec_qg::parallel_rows(run_workers_, num_threads_, num_nodes_,
++                               [&](size_t slot, size_t index) {
+             if (failure.failed()) {
+-                continue;
++                return;
+             }
+             try {
+                 const PID data_id = static_cast<PID>(index);
+@@ -556,17 +553,16 @@
+                     }
+                 }
+             } catch (...) { failure.capture(); }
+-        }
++        });
+         failure.rethrow();
+     }
+
+     {
+         index_detail::ParallelException failure;
+-#pragma omp parallel for num_threads(num_threads_) schedule(dynamic)
+-        for (std::ptrdiff_t index = 0; index < static_cast<std::ptrdiff_t>(num_nodes_);
+-             ++index) {
++        zvec_qg::parallel_rows(run_workers_, num_threads_, num_nodes_,
++                               [&](size_t, size_t index) {
+             if (failure.failed()) {
+-                continue;
++                return;
+             }
+             try {
+                 const PID data_id = static_cast<PID>(index);
+@@ -588,7 +584,7 @@
+                 std::sort(tmp_pool.begin(), tmp_pool.end());
+                 heuristic_prune(data_id, tmp_pool, new_neighbors_[data_id], record_pruned);
+             } catch (...) { failure.capture(); }
+-        }
++        });
+         failure.rethrow();
+     }
+ }
+@@ -598,11 +594,10 @@
+     const PID max_id = num_nodes_ - 1;
+     {
+         index_detail::ParallelException failure;
+-#pragma omp parallel for num_threads(num_threads_) schedule(dynamic)
+-        for (std::ptrdiff_t index = 0; index < static_cast<std::ptrdiff_t>(num_nodes_);
+-             ++index) {
++        zvec_qg::parallel_rows(run_workers_, num_threads_, num_nodes_,
++                               [&](size_t slot, size_t index) {
+             if (failure.failed()) {
+-                continue;
++                return;
+             }
+             try {
+                 const size_t i = static_cast<size_t>(index);
+@@ -629,10 +624,10 @@
+                 write_row(
+                     static_cast<PID>(i),
+                     new_neighbors_[i],
+-                    workers_[static_cast<size_t>(omp_get_thread_num())]
++                    workers_[slot]
+                 );
+             } catch (...) { failure.capture(); }
+-        }
++        });
+         failure.rethrow();
+     }
+ }
+@@ -645,11 +640,10 @@
+ void QGBuilder::complete_degrees() {
+     {
+         index_detail::ParallelException failure;
+-#pragma omp parallel for num_threads(num_threads_) schedule(dynamic)
+-        for (std::ptrdiff_t index = 0; index < static_cast<std::ptrdiff_t>(num_nodes_);
+-             ++index) {
++        zvec_qg::parallel_rows(run_workers_, num_threads_, num_nodes_,
++                               [&](size_t, size_t index) {
+             if (failure.failed()) {
+-                continue;
++                return;
+             }
+             try {
+                 const size_t i = static_cast<size_t>(index);
+@@ -658,7 +652,7 @@
+
+                 // skip vertices with enough neighbors
+                 if (cur_degree >= degree_bound_) {
+-                    continue;
++                    return;
+                 }
+
+                 CandidateList& pruned_list = pruned_neighbors_[i];
+@@ -717,7 +711,7 @@
+
+                 cur_neighbors = new_result;
+             } catch (...) { failure.capture(); }
+-        }
++        });
+         failure.rethrow();
+     }
+ }
+@@ -745,21 +739,20 @@
+     // update qg
+     {
+         index_detail::ParallelException failure;
+-#pragma omp parallel for num_threads(num_threads_) schedule(dynamic)
+-        for (std::ptrdiff_t index = 0; index < static_cast<std::ptrdiff_t>(num_nodes_);
+-             ++index) {
++        zvec_qg::parallel_rows(run_workers_, num_threads_, num_nodes_,
++                               [&](size_t slot, size_t index) {
+             if (failure.failed()) {
+-                continue;
++                return;
+             }
+             try {
+                 const size_t i = static_cast<size_t>(index);
+                 write_row(
+                     static_cast<PID>(i),
+                     new_neighbors_[i],
+-                    workers_[static_cast<size_t>(omp_get_thread_num())]
++                    workers_[slot]
+                 );
+             } catch (...) { failure.capture(); }
+-        }
++        });
+         failure.rethrow();
+     }
+ }
+--- a/src/index/pipnn.cpp
++++ b/src/index/pipnn.cpp
+@@ -1,6 +1,6 @@
+ #include "rabitqlib/index/symqg/detail/pipnn.hpp"
+
+-#include <omp.h>
++#include "zvec_rabitq_qg_parallel.h"
+
+ #include <algorithm>
+ #include <cmath>
+@@ -119,22 +119,21 @@
+     }
+
+     // Export only after every row has been pruned.
+-    InitialGraph export_graph(size_t threads) const {
++    InitialGraph export_graph(size_t threads, const zvec_qg::RunWorkers& run_workers) const {
+         InitialGraph result;
+         result.offsets.resize(sizes_.size() + 1, 0);
+         for (size_t i = 0; i < sizes_.size(); ++i) {
+             result.offsets[i + 1] = result.offsets[i] + sizes_[i];
+         }
+         result.neighbors.resize(result.offsets.back());
+-#pragma omp parallel for num_threads(threads)
+-        for (std::ptrdiff_t index = 0; index < static_cast<std::ptrdiff_t>(sizes_.size());
+-             ++index) {
++        zvec_qg::parallel_rows(run_workers, threads, sizes_.size(),
++                               [&](size_t, size_t index) {
+             const size_t i = static_cast<size_t>(index);
+             const auto* row = table_.data() + i * capacity_;
+             for (size_t j = 0; j < sizes_[i]; ++j) {
+                 result.neighbors[result.offsets[i] + j] = row[j].id;
+             }
+-        }
++        });
+         return result;
+     }
+
+@@ -185,7 +184,9 @@
+     const BucketJob& job,
+     MetricType metric,
+     size_t threads,
+-    ScratchPool& scratch
++    ScratchPool& scratch,
++    const zvec_qg::RunWorkers& run_workers,
++    size_t bucket_worker
+ ) {
+     const auto& ids = job.ids;
+     const size_t leader_count = std::min(
+@@ -250,13 +251,10 @@
+     if (job.depth == 0) {
+         {
+             index_detail::ParallelException failure;
+-#pragma omp parallel num_threads(threads)
+-            {
+-                auto work = scratch.worker(static_cast<size_t>(omp_get_thread_num()));
+-#pragma omp for schedule(static)
+-                for (std::ptrdiff_t offset = 0;
+-                     offset < static_cast<std::ptrdiff_t>(ids.size());
+-                     offset += static_cast<std::ptrdiff_t>(kTileSize)) {
++            zvec_qg::parallel_ranges(run_workers, threads, (ids.size() + kTileSize - 1) / kTileSize,
++                                     [&](size_t slot, size_t first, size_t last) {
++                auto work = scratch.worker(slot);
++                for (size_t offset = first * kTileSize; offset < last * kTileSize; offset += kTileSize) {
+                     if (failure.failed()) {
+                         continue;
+                     }
+@@ -265,13 +263,12 @@
+                         assign_tile(begin, work);
+                     } catch (...) { failure.capture(); }
+                 }
+-            }
++            });
+             failure.rethrow();
+         }
+     } else {
+-        // Already inside the bucket-level team. Eigen must see that team rather
+-        // than a serialized nested region when deciding its own parallelism.
+-        auto work = scratch.worker(static_cast<size_t>(omp_get_thread_num()));
++        // A bucket owns its worker scratch until its partitions finish.
++        auto work = scratch.worker(bucket_worker);
+         for (size_t begin = 0; begin < ids.size(); begin += kTileSize) {
+             assign_tile(begin, work);
+         }
+@@ -291,7 +288,8 @@
+     size_t dim,
+     MetricType metric,
+     size_t threads,
+-    ScratchPool& scratch
++    ScratchPool& scratch,
++    const zvec_qg::RunWorkers& run_workers
+ ) {
+     Bucket all(count);
+     std::iota(all.begin(), all.end(), PID{0});
+@@ -302,13 +300,13 @@
+     while (!active.empty()) {
+         std::vector<std::vector<BucketJob>> next(active.size());
+         std::vector<std::vector<Bucket>> finished(active.size());
+-        const auto process_bucket = [&](size_t i) {
++        const auto process_bucket = [&](size_t i, size_t bucket_worker) {
+             auto& job = active[i];
+             if (job.ids.size() <= kLeafSize) {
+                 finished[i].push_back(std::move(job.ids));
+                 return;
+             }
+-            auto children = partition(data, dim, job, metric, threads, scratch);
++            auto children = partition(data, dim, job, metric, threads, scratch, run_workers, bucket_worker);
+             std::sort(children.begin(), children.end(), [](const auto& a, const auto& b) {
+                 return a.size() < b.size();
+             });
+@@ -359,20 +357,19 @@
+         if (active.front().depth == 0) {
+             // A serialized outer OpenMP region would make the root's tile team
+             // nested, forcing the runtime to create workers again on every reset.
+-            process_bucket(0);
++            process_bucket(0, 0);
+         } else {
+             {
+                 index_detail::ParallelException failure;
+-#pragma omp parallel for num_threads(threads) schedule(dynamic)
+-                for (std::ptrdiff_t i = 0; i < static_cast<std::ptrdiff_t>(active.size());
+-                     ++i) {
++                zvec_qg::parallel_rows(run_workers, threads, active.size(),
++                                       [&](size_t slot, size_t i) {
+                     if (failure.failed()) {
+-                        continue;
++                        return;
+                     }
+                     try {
+-                        process_bucket(static_cast<size_t>(i));
++                        process_bucket(static_cast<size_t>(i), slot);
+                     } catch (...) { failure.capture(); }
+-                }
++                });
+                 failure.rethrow();
+             }
+         }
+@@ -399,7 +396,8 @@
+     size_t dim,
+     size_t degree,
+     MetricType metric,
+-    size_t num_threads
++    size_t num_threads,
++    const zvec_qg::RunWorkers& run_workers
+ ) {
+     validate_metric_type(metric);
+     if (data == nullptr || dim == 0 || degree == 0 || degree >= count ||
+@@ -412,7 +410,7 @@
+     using namespace pipnn_impl;
+     const size_t threads = resolve_num_threads(num_threads);
+     ScratchPool scratch(count, dim, threads);
+-    auto leaves = cluster(data, count, dim, metric, threads, scratch);
++    auto leaves = cluster(data, count, dim, metric, threads, scratch, run_workers);
+     RowMajorMatrix<float> projections(dim, kHashBits);
+     std::mt19937 random(555);
+     std::normal_distribution<float> normal;
+@@ -422,11 +420,11 @@
+     RowMajorMatrix<float> sketches(count, kHashBits);
+     {
+         index_detail::ParallelException failure;
+-#pragma omp parallel for num_threads(threads) schedule(static)
+-        for (std::ptrdiff_t offset = 0; offset < static_cast<std::ptrdiff_t>(count);
+-             offset += static_cast<std::ptrdiff_t>(kTileSize)) {
++        zvec_qg::parallel_rows(run_workers, threads, (count + kTileSize - 1) / kTileSize,
++                               [&](size_t, size_t tile) {
++            const size_t offset = tile * kTileSize;
+             if (failure.failed()) {
+-                continue;
++                return;
+             }
+             try {
+                 const size_t begin = static_cast<size_t>(offset);
+@@ -440,19 +438,16 @@
+                     kHashBits
+                 );
+             } catch (...) { failure.capture(); }
+-        }
++        });
+         failure.rethrow();
+     }
+     CandidateTable table(count, degree * 5 / 2);
+     {
+         index_detail::ParallelException failure;
+-#pragma omp parallel num_threads(threads)
+-        {
+-            auto work = scratch.worker(static_cast<size_t>(omp_get_thread_num()));
+-#pragma omp for schedule(dynamic)
+-            for (std::ptrdiff_t index = 0;
+-                 index < static_cast<std::ptrdiff_t>(leaves.size());
+-                 ++index) {
++        zvec_qg::parallel_ranges(run_workers, threads, leaves.size(),
++                                 [&](size_t slot, size_t first, size_t last) {
++            auto work = scratch.worker(slot);
++            for (size_t index = first; index < last; ++index) {
+                 if (failure.failed()) {
+                     continue;
+                 }
+@@ -489,7 +484,7 @@
+                     }
+                 } catch (...) { failure.capture(); }
+             }
+-        }
++        });
+         failure.rethrow();
+     }
+     std::vector<Bucket>().swap(leaves);
+@@ -498,13 +493,11 @@
+     // Prune in-place: retain selected IDs in the front of each reservoir row.
+     {
+         index_detail::ParallelException failure;
+-#pragma omp parallel num_threads(threads)
+-        {
++        zvec_qg::parallel_ranges(run_workers, threads, count,
++                                 [&](size_t, size_t first, size_t last) {
+             std::vector<Candidate> candidates;
+             Bucket selected;
+-#pragma omp for schedule(dynamic)
+-            for (std::ptrdiff_t index = 0; index < static_cast<std::ptrdiff_t>(count);
+-                 ++index) {
++            for (size_t index = first; index < last; ++index) {
+                 if (failure.failed()) {
+                     continue;
+                 }
+@@ -549,9 +542,9 @@
+                     table.retain_ids(i, selected);
+                 } catch (...) { failure.capture(); }
+             }
+-        }
++        });
+         failure.rethrow();
+     }
+-    return table.export_graph(threads);
++    return table.export_graph(threads, run_workers);
+ }
+ }  // namespace rabitqlib::symqg::detail

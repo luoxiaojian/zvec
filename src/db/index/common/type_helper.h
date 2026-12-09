@@ -48,6 +48,8 @@ struct IndexTypeCodeBook {
         return IndexType::HNSW;
       case wire::IndexType::IT_HNSW_RABITQ:
         return IndexType::HNSW_RABITQ;
+      case wire::IndexType::IT_SYMPHONY_QG:
+        return IndexType::SYMPHONY_QG;
       case wire::IndexType::IT_IVF_RABITQ:
         return IndexType::IVF_RABITQ;
       case wire::IndexType::IT_FLAT:
@@ -75,6 +77,8 @@ struct IndexTypeCodeBook {
         return wire::IndexType::IT_HNSW;
       case IndexType::HNSW_RABITQ:
         return wire::IndexType::IT_HNSW_RABITQ;
+      case IndexType::SYMPHONY_QG:
+        return wire::IndexType::IT_SYMPHONY_QG;
       case IndexType::IVF_RABITQ:
         return wire::IndexType::IT_IVF_RABITQ;
       case IndexType::FLAT:
@@ -102,6 +106,8 @@ struct IndexTypeCodeBook {
         return "HNSW";
       case IndexType::HNSW_RABITQ:
         return "HNSW_RABITQ";
+      case IndexType::SYMPHONY_QG:
+        return "SYMPHONY_QG";
       case IndexType::IVF_RABITQ:
         return "IVF_RABITQ";
       case IndexType::FLAT:

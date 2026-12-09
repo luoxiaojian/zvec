@@ -44,6 +44,9 @@ constexpr uint16_t kQuantizerSerVersion = 1;
 
 using DistanceFunc =
     std::function<void(const void *m, const void *q, size_t dim, float *out)>;
+// Mixed-precision one-to-one distance with a full-precision query.
+using AsymmetricDistanceFunc = float (*)(const float *query, const void *object,
+                                         size_t dim);
 using BatchDistanceFunc =
     std::function<void(const void **m, const void *q, size_t num, size_t dim,
                        float *out, const void **extra_values)>;
@@ -218,6 +221,14 @@ enum class CpuArchType {
 ZVEC_TURBO_API DistanceFunc get_distance_func(
     MetricType metric_type, DataType data_type, QuantizeType quantize_type,
     CpuArchType cpu_arch_type = CpuArchType::kAuto);
+
+// Select once and reuse across candidates. The object is contiguous raw
+// binary16 (kFp16); the query remains FP32. Squared Euclidean uses squared L2,
+// inner product returns -dot, and cosine returns 1-dot for normalized inputs.
+// Returns nullptr for an unsupported metric, object type, or explicit ISA.
+ZVEC_TURBO_API AsymmetricDistanceFunc
+get_asymmetric_distance_func(MetricType metric_type, DataType object_type,
+                             CpuArchType cpu_arch_type = CpuArchType::kAuto);
 
 ZVEC_TURBO_API BatchDistanceFunc get_batch_distance_func(
     MetricType metric_type, DataType data_type, QuantizeType quantize_type,

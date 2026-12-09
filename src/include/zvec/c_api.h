@@ -853,6 +853,7 @@ typedef uint32_t zvec_index_type_t;
 #define ZVEC_INDEX_TYPE_DISKANN 5
 #define ZVEC_INDEX_TYPE_VAMANA 6
 #define ZVEC_INDEX_TYPE_IVF_RABITQ 7
+#define ZVEC_INDEX_TYPE_SYMPHONY_QG 8
 #define ZVEC_INDEX_TYPE_INVERT 10
 #define ZVEC_INDEX_TYPE_FTS 11
 
@@ -1066,6 +1067,34 @@ zvec_index_params_get_hnsw_m(const zvec_index_params_t *params);
  */
 ZVEC_EXPORT int ZVEC_CALL
 zvec_index_params_get_hnsw_ef_construction(const zvec_index_params_t *params);
+
+/** Symphony QG graph initialization strategies. */
+typedef uint32_t zvec_symphony_qg_initialization_t;
+#define ZVEC_SYMPHONY_QG_INIT_PIPNN 0
+#define ZVEC_SYMPHONY_QG_INIT_RANDOM 1
+
+/** Configure FP32 (0), FP16 (16), or four-bit RaBitQ object storage and
+ * seeding. */
+ZVEC_EXPORT zvec_error_code_t ZVEC_CALL
+zvec_index_params_set_symphony_qg_build_options(
+    zvec_index_params_t *params, uint32_t storage_bits,
+    zvec_symphony_qg_initialization_t initialization, uint32_t seed);
+
+/** Read object storage and seeding options. Each output may be NULL. */
+ZVEC_EXPORT zvec_error_code_t ZVEC_CALL
+zvec_index_params_get_symphony_qg_build_options(
+    const zvec_index_params_t *params, uint32_t *storage_bits,
+    zvec_symphony_qg_initialization_t *initialization, uint32_t *seed);
+
+/** Set the positive graph construction candidate count. */
+ZVEC_EXPORT zvec_error_code_t ZVEC_CALL
+zvec_index_params_set_symphony_qg_params(zvec_index_params_t *params,
+                                         int ef_construction);
+
+/** Read the graph construction candidate count. */
+ZVEC_EXPORT zvec_error_code_t ZVEC_CALL
+zvec_index_params_get_symphony_qg_params(const zvec_index_params_t *params,
+                                         int *ef_construction);
 
 /**
  * @brief Set Vamana specific parameters
@@ -1309,6 +1338,10 @@ typedef struct zvec_ivf_query_params_t zvec_ivf_query_params_t;
  * explicitly destroy it.
  */
 typedef struct zvec_ivf_rabitq_query_params_t zvec_ivf_rabitq_query_params_t;
+
+/** Opaque Symphony QG query parameters. */
+typedef struct zvec_symphony_qg_query_params_t zvec_symphony_qg_query_params_t;
+
 
 /**
  * @brief Flat query parameters handle (opaque pointer)
@@ -1612,6 +1645,28 @@ ZVEC_EXPORT bool ZVEC_CALL zvec_query_params_ivf_get_is_using_refiner(
 // -----------------------------------------------------------------------------
 // zvec_ivf_rabitq_query_params_t (IVF RaBitQ Query Parameters)
 // -----------------------------------------------------------------------------
+
+/** Create search parameters. ef must be positive and is capped by the row
+ * count. */
+ZVEC_EXPORT zvec_symphony_qg_query_params_t *ZVEC_CALL
+zvec_query_params_symphony_qg_create(int ef, float radius, bool is_linear);
+
+/** Set early stopping (zero or a finite ratio >= 1) and landmark entry
+ * (FP32/FP16). */
+ZVEC_EXPORT zvec_error_code_t ZVEC_CALL
+zvec_query_params_symphony_qg_set_search_options(
+    zvec_symphony_qg_query_params_t *params, float distance_ratio,
+    bool use_landmarks);
+
+/** Read early stopping and landmark entry options. Each output may be NULL. */
+ZVEC_EXPORT zvec_error_code_t ZVEC_CALL
+zvec_query_params_symphony_qg_get_search_options(
+    const zvec_symphony_qg_query_params_t *params, float *distance_ratio,
+    bool *use_landmarks);
+
+/** Release parameters whose ownership has not been transferred to a query. */
+ZVEC_EXPORT void ZVEC_CALL
+zvec_query_params_symphony_qg_destroy(zvec_symphony_qg_query_params_t *params);
 
 /**
  * @brief Create IVF RaBitQ query parameters
@@ -2197,6 +2252,11 @@ ZVEC_EXPORT zvec_error_code_t ZVEC_CALL zvec_vector_query_set_hnsw_params(
 ZVEC_EXPORT zvec_error_code_t ZVEC_CALL zvec_vector_query_set_ivf_params(
     zvec_vector_query_t *query, zvec_ivf_query_params_t *ivf_params);
 
+/** Set Symphony QG parameters. On success, the query takes ownership. */
+ZVEC_EXPORT zvec_error_code_t ZVEC_CALL
+zvec_vector_query_set_symphony_qg_params(
+    zvec_vector_query_t *query, zvec_symphony_qg_query_params_t *params);
+
 /**
  * @brief Set IVF RaBitQ query parameters (takes ownership)
  * @param query Vector query pointer
@@ -2506,6 +2566,12 @@ ZVEC_EXPORT zvec_error_code_t ZVEC_CALL
 zvec_group_by_vector_query_set_ivf_params(zvec_group_by_vector_query_t *query,
                                           zvec_ivf_query_params_t *ivf_params);
 
+/** Set Symphony QG parameters. On success, the query takes ownership. */
+ZVEC_EXPORT zvec_error_code_t ZVEC_CALL
+zvec_group_by_vector_query_set_symphony_qg_params(
+    zvec_group_by_vector_query_t *query,
+    zvec_symphony_qg_query_params_t *params);
+
 /**
  * @brief Set IVF RaBitQ query parameters (takes ownership)
  * @param query Group by vector query pointer
@@ -2790,6 +2856,10 @@ ZVEC_EXPORT zvec_error_code_t ZVEC_CALL zvec_sub_query_set_hnsw_params(
  */
 ZVEC_EXPORT zvec_error_code_t ZVEC_CALL zvec_sub_query_set_ivf_params(
     zvec_sub_query_t *query, zvec_ivf_query_params_t *ivf_params);
+
+/** Set Symphony QG parameters. On success, the query takes ownership. */
+ZVEC_EXPORT zvec_error_code_t ZVEC_CALL zvec_sub_query_set_symphony_qg_params(
+    zvec_sub_query_t *query, zvec_symphony_qg_query_params_t *params);
 
 /**
  * @brief Set IVF RaBitQ query parameters (takes ownership)

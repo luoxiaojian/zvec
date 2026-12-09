@@ -199,6 +199,7 @@
     zvec_group_by_vector_query_set_output_fields;
     zvec_group_by_vector_query_set_query_params;
     zvec_group_by_vector_query_set_query_vector;
+    zvec_group_by_vector_query_set_symphony_qg_params;
     zvec_group_by_vector_query_set_topk_per_group;
     zvec_group_by_vector_query_set_vamana_params;
     zvec_group_results_free;
@@ -217,6 +218,8 @@
     zvec_index_params_get_quantize_type;
     zvec_index_params_get_quantizer_enable_rotate;
     zvec_index_params_get_quantizer_pq;
+    zvec_index_params_get_symphony_qg_build_options;
+    zvec_index_params_get_symphony_qg_params;
     zvec_index_params_get_type;
     zvec_index_params_get_vamana_params;
     zvec_index_params_get_vamana_two_pass_build;
@@ -230,6 +233,8 @@
     zvec_index_params_set_quantize_type;
     zvec_index_params_set_quantizer_enable_rotate;
     zvec_index_params_set_quantizer_pq;
+    zvec_index_params_set_symphony_qg_build_options;
+    zvec_index_params_set_symphony_qg_params;
     zvec_index_params_set_vamana_params;
     zvec_index_params_set_vamana_two_pass_build;
     zvec_index_type_to_string;
@@ -315,6 +320,10 @@
     zvec_query_params_ivf_set_nprobe;
     zvec_query_params_ivf_set_radius;
     zvec_query_params_ivf_set_scale_factor;
+    zvec_query_params_symphony_qg_create;
+    zvec_query_params_symphony_qg_destroy;
+    zvec_query_params_symphony_qg_get_search_options;
+    zvec_query_params_symphony_qg_set_search_options;
     zvec_query_params_vamana_create;
     zvec_query_params_vamana_destroy;
     zvec_query_params_vamana_get_ef_search;
@@ -352,6 +361,7 @@
     zvec_sub_query_set_sparse_indices;
     zvec_sub_query_set_sparse_values;
     zvec_sub_query_set_sparse_vector;
+    zvec_sub_query_set_symphony_qg_params;
     zvec_sub_query_set_vamana_params;
     zvec_vector_query_create;
     zvec_vector_query_destroy;
@@ -376,6 +386,7 @@
     zvec_vector_query_set_output_fields;
     zvec_vector_query_set_query_params;
     zvec_vector_query_set_query_vector;
+    zvec_vector_query_set_symphony_qg_params;
     zvec_vector_query_set_topk;
     zvec_vector_query_set_vamana_params;
     zvec_write_results_free;

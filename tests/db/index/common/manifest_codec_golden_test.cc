@@ -1146,6 +1146,22 @@ TEST(ManifestCodecGolden, WireReaderRejectsGroups) {
   }
 }
 
+TEST(ManifestCodecGolden, SymphonyQGDefaultObjectStorage) {
+  // The original QG payload contains only squared L2 and ef_construction=200.
+  const std::string wire("\x52\x07\x0a\x02\x08\x01\x10\xc8\x01", 9);
+  const auto decoded = std::dynamic_pointer_cast<SymphonyQGIndexParams>(
+      ManifestCodec::DecodeIndexParams(wire));
+  ASSERT_NE(nullptr, decoded);
+  EXPECT_EQ(MetricType::L2, decoded->metric_type());
+  EXPECT_EQ(200, decoded->ef_construction());
+  EXPECT_EQ(0u, decoded->storage_bits());
+  EXPECT_EQ(SymphonyQGInitialization::PIPNN, decoded->initialization());
+  EXPECT_EQ(42u, decoded->seed());
+  std::string encoded;
+  ManifestCodec::EncodeIndexParams(decoded.get(), &encoded);
+  EXPECT_EQ(wire, encoded);
+}
+
 TEST(ManifestCodecTest, IvfPqParametersSurvivePersistence) {
   for (bool rotate : {false, true}) {
     for (int mode = 0; mode < 3; ++mode) {

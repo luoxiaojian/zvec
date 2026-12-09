@@ -43,6 +43,12 @@ elseif (APPLE)
             "${CMAKE_CURRENT_SOURCE_DIR}/exports.mac")
 endif()
 
+if (RABITQ_SUPPORTED)
+    set(SYMPHONY_QG_ARCHIVE core_knn_symphony_qg_static)
+    set(SYMPHONY_QG_ARCHIVE_FILE $<TARGET_FILE:core_knn_symphony_qg_static>)
+    add_dependencies(_zvec core_knn_symphony_qg_static)
+endif()
+
 if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_link_libraries(_zvec PRIVATE
             -Wl,--whole-archive
@@ -53,6 +59,7 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
             $<TARGET_FILE:core_knn_ivf_rabitq_static>
             $<TARGET_FILE:core_knn_hnsw_sparse_static>
             $<TARGET_FILE:core_knn_ivf_static>
+            ${SYMPHONY_QG_ARCHIVE_FILE}
             $<TARGET_FILE:core_knn_vamana_static>
             $<TARGET_FILE:core_knn_cluster_static>
             $<TARGET_FILE:core_knn_diskann_static>
@@ -92,6 +99,7 @@ elseif (APPLE)
             core_knn_ivf_rabitq_static
             core_knn_hnsw_sparse_static
             core_knn_ivf_static
+            ${SYMPHONY_QG_ARCHIVE}
             core_knn_vamana_static
             core_knn_cluster_static
             core_knn_diskann_static
@@ -125,6 +133,7 @@ elseif (MSVC)
             core_knn_ivf_rabitq_static
             core_knn_hnsw_sparse_static
             core_knn_ivf_static
+            ${SYMPHONY_QG_ARCHIVE}
             core_knn_vamana_static
             core_knn_cluster_static
             core_knn_diskann_static

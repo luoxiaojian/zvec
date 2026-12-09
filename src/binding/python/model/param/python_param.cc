@@ -37,6 +37,8 @@ static std::string index_type_to_string(const IndexType type) {
       return "IVF_RABITQ";
     case IndexType::DISKANN:
       return "DISKANN";
+    case IndexType::SYMPHONY_QG:
+      return "SYMPHONY_QG";
     case IndexType::VAMANA:
       return "VAMANA";
     case IndexType::FTS:
@@ -731,6 +733,75 @@ Examples:
                 t[3].cast<QuantizeType>(), t[4].cast<bool>(), qp,
                 t.size() >= 7 ? t[6].cast<bool>() : false,
                 t.size() >= 8 ? t[7].cast<DataType>() : DataType::VECTOR_FP32);
+          }));
+
+  py::class_<SymphonyQGIndexParams, VectorIndexParams,
+             std::shared_ptr<SymphonyQGIndexParams>>(
+      m, "SymphonyQGIndexParam",
+      "Build a Symphony QG index for dense FP32 vectors with one-bit graph "
+      "edges.\n\n"
+      "ANN scores are squared L2 distances to the original vectors with "
+      "storage_bits=0 (default) or to FP16-rounded vectors with 16. With 4, "
+      "scores are 4-bit RaBitQ distance estimates. Fetch returns the original "
+      "FP32 vectors in all modes. The default build uses ef_construction=200, "
+      "init='pipnn', and seed=42. init='random' is also supported.")
+      .def(
+          py::init([](MetricType metric, int ef_construction,
+                      uint32_t storage_bits, const std::string &init,
+                      uint32_t seed) {
+            if (init != "pipnn" && init != "random")
+              throw py::value_error("SYMPHONY_QG init must be pipnn or random");
+            return SymphonyQGIndexParams(metric, ef_construction, storage_bits,
+                                         init == "pipnn"
+                                             ? SymphonyQGInitialization::PIPNN
+                                             : SymphonyQGInitialization::RANDOM,
+                                         seed);
+          }),
+          py::arg("metric_type") = MetricType::L2,
+          py::arg("ef_construction") =
+              core_interface::kDefaultSymphonyQGEfConstruction,
+          py::kw_only(), py::arg("storage_bits") = 0, py::arg("init") = "pipnn",
+          py::arg("seed") = 42)
+      .def_property_readonly("ef_construction",
+                             &SymphonyQGIndexParams::ef_construction)
+      .def_property_readonly("storage_bits",
+                             &SymphonyQGIndexParams::storage_bits)
+      .def_property_readonly("init",
+                             &SymphonyQGIndexParams::initialization_name)
+      .def_property_readonly("seed", &SymphonyQGIndexParams::seed)
+      .def("to_dict",
+           [](const SymphonyQGIndexParams &self) {
+             py::dict dict;
+             dict["type"] = index_type_to_string(self.type());
+             dict["metric_type"] = metric_type_to_string(self.metric_type());
+             dict["quantize_type"] =
+                 quantize_type_to_string(self.quantize_type());
+             dict["ef_construction"] = self.ef_construction();
+             dict["storage_bits"] = self.storage_bits();
+             dict["init"] = self.initialization_name();
+             dict["seed"] = self.seed();
+             return dict;
+           })
+      .def("__repr__", &SymphonyQGIndexParams::to_string)
+      .def(py::pickle(
+          [](const SymphonyQGIndexParams &self) {
+            return py::make_tuple(
+                self.metric_type(), self.ef_construction(), self.storage_bits(),
+                static_cast<uint32_t>(self.initialization()), self.seed());
+          },
+          [](py::tuple state) {
+            if (state.size() == 2)
+              return SymphonyQGIndexParams(state[0].cast<MetricType>(),
+                                           state[1].cast<int>());
+            if (state.size() != 5)
+              throw std::runtime_error(
+                  "Invalid state for SymphonyQGIndexParam");
+            return SymphonyQGIndexParams(state[0].cast<MetricType>(),
+                                         state[1].cast<int>(),
+                                         state[2].cast<uint32_t>(),
+                                         static_cast<SymphonyQGInitialization>(
+                                             state[3].cast<uint32_t>()),
+                                         state[4].cast<uint32_t>());
           }));
 
   // binding hnsw rabitq index params
@@ -1717,6 +1788,53 @@ Args:
               obj->set_scale_factor(t[4].cast<float>());
             }
             return obj;
+          }));
+
+  py::class_<SymphonyQGQueryParams, QueryParams,
+             std::shared_ptr<SymphonyQGQueryParams>>(
+      m, "SymphonyQGQueryParam",
+      "Search Symphony QG with a candidate count of ef=100 by default.\n\n"
+      "distance_ratio=0 disables early stopping. A finite ratio of at least "
+      "one stops the search once k results exist and the next candidate "
+      "estimate exceeds the kth squared distance times the ratio. "
+      "use_landmarks=True selects a query-dependent starting point for FP32 "
+      "and FP16 object storage and defaults to false. is_linear=True computes "
+      "exact squared L2 distances against the original FP32 vectors in every "
+      "storage mode.")
+      .def(py::init<int, float, bool, float, bool>(),
+           py::arg("ef") = core_interface::kDefaultSymphonyQGEfSearch,
+           py::kw_only(),
+           py::arg("radius") = core_interface::kDefaultQueryRadius,
+           py::arg("is_linear") = core_interface::kDefaultQueryIsLinear,
+           py::arg("distance_ratio") = 0.0f, py::arg("use_landmarks") = false)
+      .def_property_readonly("ef", &SymphonyQGQueryParams::ef)
+      .def_property_readonly("distance_ratio",
+                             &SymphonyQGQueryParams::distance_ratio)
+      .def_property_readonly("use_landmarks",
+                             &SymphonyQGQueryParams::use_landmarks)
+      .def("__repr__",
+           [](const SymphonyQGQueryParams &self) {
+             return "SymphonyQGQueryParam(ef=" + std::to_string(self.ef()) +
+                    ", radius=" + std::to_string(self.radius()) +
+                    ", is_linear=" + (self.is_linear() ? "True" : "False") +
+                    ", distance_ratio=" +
+                    std::to_string(self.distance_ratio()) + ", use_landmarks=" +
+                    (self.use_landmarks() ? "True)" : "False)");
+           })
+      .def(py::pickle(
+          [](const SymphonyQGQueryParams &self) {
+            return py::make_tuple(self.ef(), self.radius(), self.is_linear(),
+                                  self.distance_ratio(), self.use_landmarks());
+          },
+          [](py::tuple state) {
+            if (state.size() != 3 && state.size() != 5)
+              throw std::runtime_error(
+                  "Invalid state for SymphonyQGQueryParam");
+            return SymphonyQGQueryParams(
+                state[0].cast<int>(), state[1].cast<float>(),
+                state[2].cast<bool>(),
+                state.size() == 5 ? state[3].cast<float>() : 0.0f,
+                state.size() == 5 && state[4].cast<bool>());
           }));
 
   // binding hnsw rabitq query params

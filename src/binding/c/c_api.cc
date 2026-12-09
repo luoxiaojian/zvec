@@ -1340,6 +1340,9 @@ zvec_index_params_t *zvec_index_params_create(zvec_index_type_t index_type) {
         case ZVEC_INDEX_TYPE_IVF:
           cpp_params = new zvec::IVFIndexParams(zvec::MetricType::L2);
           break;
+        case ZVEC_INDEX_TYPE_SYMPHONY_QG:
+          cpp_params = new zvec::SymphonyQGIndexParams();
+          break;
         case ZVEC_INDEX_TYPE_IVF_RABITQ:
           cpp_params = new zvec::IvfRabitqIndexParams(zvec::MetricType::L2);
           break;
@@ -1880,6 +1883,65 @@ zvec_error_code_t zvec_index_params_get_ivf_params(const zvec_index_params_t *pa
   if (out_n_list) *out_n_list = ivf_params->n_list();
   if (out_n_iters) *out_n_iters = ivf_params->n_iters();
   if (out_use_soar) *out_use_soar = ivf_params->use_soar();
+  return ZVEC_OK;
+}
+
+zvec_error_code_t zvec_index_params_set_symphony_qg_build_options(
+    zvec_index_params_t *params, uint32_t storage_bits,
+    zvec_symphony_qg_initialization_t initialization, uint32_t seed) {
+  auto *qg = dynamic_cast<zvec::SymphonyQGIndexParams *>(
+      reinterpret_cast<zvec::IndexParams *>(params));
+  if (!qg || (storage_bits != 0 && storage_bits != 16 && storage_bits != 4) ||
+      (initialization != ZVEC_SYMPHONY_QG_INIT_PIPNN &&
+       initialization != ZVEC_SYMPHONY_QG_INIT_RANDOM)) {
+    SET_LAST_ERROR(ZVEC_ERROR_INVALID_ARGUMENT, "Invalid Symphony QG build options");
+    return ZVEC_ERROR_INVALID_ARGUMENT;
+  }
+  qg->set_storage_bits(storage_bits);
+  qg->set_initialization(static_cast<zvec::SymphonyQGInitialization>(initialization));
+  qg->set_seed(seed);
+  return ZVEC_OK;
+}
+
+zvec_error_code_t zvec_index_params_get_symphony_qg_build_options(
+    const zvec_index_params_t *params, uint32_t *storage_bits,
+    zvec_symphony_qg_initialization_t *initialization, uint32_t *seed) {
+  auto *qg = dynamic_cast<const zvec::SymphonyQGIndexParams *>(
+      reinterpret_cast<const zvec::IndexParams *>(params));
+  if (!qg) {
+    SET_LAST_ERROR(ZVEC_ERROR_INVALID_ARGUMENT, "Expected Symphony QG build parameters");
+    return ZVEC_ERROR_INVALID_ARGUMENT;
+  }
+  if (storage_bits) *storage_bits = qg->storage_bits();
+  if (initialization) *initialization =
+      static_cast<zvec_symphony_qg_initialization_t>(qg->initialization());
+  if (seed) *seed = qg->seed();
+  return ZVEC_OK;
+}
+
+zvec_error_code_t zvec_index_params_set_symphony_qg_params(
+    zvec_index_params_t *params, int ef_construction) {
+  auto *qg = dynamic_cast<zvec::SymphonyQGIndexParams *>(
+      reinterpret_cast<zvec::IndexParams *>(params));
+  if (!qg || ef_construction <= 0) {
+    SET_LAST_ERROR(ZVEC_ERROR_INVALID_ARGUMENT,
+                   "Expected SYMPHONY_QG and positive ef_construction");
+    return ZVEC_ERROR_INVALID_ARGUMENT;
+  }
+  qg->set_ef_construction(ef_construction);
+  return ZVEC_OK;
+}
+
+zvec_error_code_t zvec_index_params_get_symphony_qg_params(
+    const zvec_index_params_t *params, int *ef_construction) {
+  auto *qg = dynamic_cast<const zvec::SymphonyQGIndexParams *>(
+      reinterpret_cast<const zvec::IndexParams *>(params));
+  if (!qg || !ef_construction) {
+    SET_LAST_ERROR(ZVEC_ERROR_INVALID_ARGUMENT,
+                   "Expected SYMPHONY_QG and a valid output pointer");
+    return ZVEC_ERROR_INVALID_ARGUMENT;
+  }
+  *ef_construction = qg->ef_construction();
   return ZVEC_OK;
 }
 
@@ -2913,6 +2975,8 @@ const char *zvec_index_type_to_string(zvec_index_type_t index_type) {
       return "DISKANN";
     case ZVEC_INDEX_TYPE_VAMANA:
       return "VAMANA";
+    case ZVEC_INDEX_TYPE_SYMPHONY_QG:
+      return "SYMPHONY_QG";
     case ZVEC_INDEX_TYPE_IVF_RABITQ:
       return "IVF_RABITQ";
     case ZVEC_INDEX_TYPE_INVERT:
@@ -5285,6 +5349,49 @@ bool zvec_query_params_ivf_get_is_using_refiner(
 // IvfRabitqQueryParams implementation - wrapper around zvec::IvfRabitqQueryParams
 // =============================================================================
 
+zvec_symphony_qg_query_params_t *zvec_query_params_symphony_qg_create(
+    int ef, float radius, bool is_linear) {
+  if (ef < 1) {
+    SET_LAST_ERROR(ZVEC_ERROR_INVALID_ARGUMENT,
+                   "SYMPHONY_QG ef must be positive");
+    return nullptr;
+  }
+  ZVEC_TRY_RETURN_NULL("Failed to create SymphonyQGQueryParams",
+    return reinterpret_cast<zvec_symphony_qg_query_params_t *>(
+        new zvec::SymphonyQGQueryParams(ef, radius, is_linear));)
+  return nullptr;
+}
+
+zvec_error_code_t zvec_query_params_symphony_qg_set_search_options(
+    zvec_symphony_qg_query_params_t *params, float distance_ratio, bool use_landmarks) {
+  auto *qg = reinterpret_cast<zvec::SymphonyQGQueryParams *>(params);
+  if (!qg || (distance_ratio != 0.0f &&
+              (!std::isfinite(distance_ratio) || distance_ratio < 1.0f))) {
+    SET_LAST_ERROR(ZVEC_ERROR_INVALID_ARGUMENT, "Invalid Symphony QG search options");
+    return ZVEC_ERROR_INVALID_ARGUMENT;
+  }
+  qg->set_distance_ratio(distance_ratio);
+  qg->set_use_landmarks(use_landmarks);
+  return ZVEC_OK;
+}
+
+zvec_error_code_t zvec_query_params_symphony_qg_get_search_options(
+    const zvec_symphony_qg_query_params_t *params, float *distance_ratio, bool *use_landmarks) {
+  auto *qg = reinterpret_cast<const zvec::SymphonyQGQueryParams *>(params);
+  if (!qg) {
+    SET_LAST_ERROR(ZVEC_ERROR_INVALID_ARGUMENT, "Expected Symphony QG search parameters");
+    return ZVEC_ERROR_INVALID_ARGUMENT;
+  }
+  if (distance_ratio) *distance_ratio = qg->distance_ratio();
+  if (use_landmarks) *use_landmarks = qg->use_landmarks();
+  return ZVEC_OK;
+}
+
+void zvec_query_params_symphony_qg_destroy(
+    zvec_symphony_qg_query_params_t *params) {
+  delete reinterpret_cast<zvec::SymphonyQGQueryParams *>(params);
+}
+
 zvec_ivf_rabitq_query_params_t *zvec_query_params_ivf_rabitq_create(
     int nprobe, float radius, bool is_linear, bool is_using_refiner) {
   ZVEC_TRY_RETURN_NULL(
@@ -5866,6 +5973,19 @@ zvec_error_code_t zvec_vector_query_set_ivf_params(zvec_vector_query_t *query,
   return ZVEC_OK;
 }
 
+zvec_error_code_t zvec_vector_query_set_symphony_qg_params(
+    zvec_vector_query_t *query, zvec_symphony_qg_query_params_t *params) {
+  if (!query || !params) {
+    SET_LAST_ERROR(ZVEC_ERROR_INVALID_ARGUMENT,
+                   "Query or Symphony QG parameters pointer is null");
+    return ZVEC_ERROR_INVALID_ARGUMENT;
+  }
+  auto *target = reinterpret_cast<zvec::SearchQuery *>(query);
+  target->target_.query_params_.reset(
+      reinterpret_cast<zvec::SymphonyQGQueryParams *>(params));
+  return ZVEC_OK;
+}
+
 zvec_error_code_t zvec_vector_query_set_ivf_rabitq_params(
     zvec_vector_query_t *query,
     zvec_ivf_rabitq_query_params_t *ivf_rabitq_params) {
@@ -6272,6 +6392,19 @@ zvec_error_code_t zvec_group_by_vector_query_set_ivf_params(
   return ZVEC_OK;
 }
 
+zvec_error_code_t zvec_group_by_vector_query_set_symphony_qg_params(
+    zvec_group_by_vector_query_t *query, zvec_symphony_qg_query_params_t *params) {
+  if (!query || !params) {
+    SET_LAST_ERROR(ZVEC_ERROR_INVALID_ARGUMENT,
+                   "Query or Symphony QG parameters pointer is null");
+    return ZVEC_ERROR_INVALID_ARGUMENT;
+  }
+  auto *target = reinterpret_cast<zvec::GroupByVectorQuery *>(query);
+  target->target_.query_params_.reset(
+      reinterpret_cast<zvec::SymphonyQGQueryParams *>(params));
+  return ZVEC_OK;
+}
+
 zvec_error_code_t zvec_group_by_vector_query_set_ivf_rabitq_params(
     zvec_group_by_vector_query_t *query,
     zvec_ivf_rabitq_query_params_t *ivf_rabitq_params) {
@@ -6669,6 +6802,19 @@ zvec_error_code_t zvec_sub_query_set_ivf_params(
   auto *ptr = reinterpret_cast<zvec::SubQuery *>(query);
   auto *params_ptr = reinterpret_cast<zvec::IVFQueryParams *>(ivf_params);
   ptr->target_.query_params_.reset(params_ptr);
+  return ZVEC_OK;
+}
+
+zvec_error_code_t zvec_sub_query_set_symphony_qg_params(
+    zvec_sub_query_t *query, zvec_symphony_qg_query_params_t *params) {
+  if (!query || !params) {
+    SET_LAST_ERROR(ZVEC_ERROR_INVALID_ARGUMENT,
+                   "Query or Symphony QG parameters pointer is null");
+    return ZVEC_ERROR_INVALID_ARGUMENT;
+  }
+  auto *target = reinterpret_cast<zvec::SubQuery *>(query);
+  target->target_.query_params_.reset(
+      reinterpret_cast<zvec::SymphonyQGQueryParams *>(params));
   return ZVEC_OK;
 }
 

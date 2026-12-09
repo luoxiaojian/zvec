@@ -4080,6 +4080,52 @@ void test_int8_rotate_e2e(void) {
 void test_index_params_api_functions(void) {
   TEST_START();
 
+  zvec_index_params_t *qg =
+      zvec_index_params_create(ZVEC_INDEX_TYPE_SYMPHONY_QG);
+  TEST_ASSERT(qg != NULL);
+  TEST_ASSERT(zvec_index_params_get_type(qg) == ZVEC_INDEX_TYPE_SYMPHONY_QG);
+  TEST_ASSERT(zvec_index_params_get_metric_type(qg) == ZVEC_METRIC_TYPE_L2);
+  int build_ef = 0;
+  TEST_ASSERT(zvec_index_params_get_symphony_qg_params(qg, &build_ef) ==
+              ZVEC_OK);
+  TEST_ASSERT(build_ef == 200);
+  TEST_ASSERT(zvec_index_params_set_symphony_qg_params(qg, 96) == ZVEC_OK);
+  TEST_ASSERT(zvec_index_params_set_symphony_qg_params(qg, 0) ==
+              ZVEC_ERROR_INVALID_ARGUMENT);
+  TEST_ASSERT(zvec_index_params_get_symphony_qg_params(qg, &build_ef) ==
+              ZVEC_OK);
+  TEST_ASSERT(build_ef == 96);
+  TEST_ASSERT(zvec_index_params_set_symphony_qg_build_options(
+                  qg, 4, ZVEC_SYMPHONY_QG_INIT_RANDOM, 0) == ZVEC_OK);
+  TEST_ASSERT(zvec_index_params_set_symphony_qg_build_options(
+                  qg, 8, ZVEC_SYMPHONY_QG_INIT_RANDOM, 42) ==
+              ZVEC_ERROR_INVALID_ARGUMENT);
+  uint32_t bits = 0, seed = 42;
+  zvec_symphony_qg_initialization_t init = ZVEC_SYMPHONY_QG_INIT_PIPNN;
+  TEST_ASSERT(zvec_index_params_get_symphony_qg_build_options(
+                  qg, &bits, &init, &seed) == ZVEC_OK);
+  TEST_ASSERT(bits == 4 && init == ZVEC_SYMPHONY_QG_INIT_RANDOM && seed == 0);
+  zvec_index_params_destroy(qg);
+  TEST_ASSERT(zvec_query_params_symphony_qg_create(0, 0, false) == NULL);
+  zvec_symphony_qg_query_params_t *qg_query_params =
+      zvec_query_params_symphony_qg_create(48, 0, false);
+  TEST_ASSERT(qg_query_params != NULL);
+  TEST_ASSERT(zvec_query_params_symphony_qg_set_search_options(
+                  qg_query_params, 1.5f, true) == ZVEC_OK);
+  TEST_ASSERT(zvec_query_params_symphony_qg_set_search_options(qg_query_params,
+                                                               -1.0f, false) ==
+              ZVEC_ERROR_INVALID_ARGUMENT);
+  float ratio = 0;
+  bool landmarks = false;
+  TEST_ASSERT(zvec_query_params_symphony_qg_get_search_options(
+                  qg_query_params, &ratio, &landmarks) == ZVEC_OK);
+  TEST_ASSERT(ratio == 1.5f && landmarks);
+  zvec_vector_query_t *qg_query = zvec_vector_query_create();
+  TEST_ASSERT(qg_query != NULL);
+  TEST_ASSERT(zvec_vector_query_set_symphony_qg_params(
+                  qg_query, qg_query_params) == ZVEC_OK);
+  zvec_vector_query_destroy(qg_query);
+
   // Test zvec_index_params_create for HNSW
   zvec_index_params_t *hnsw_params =
       zvec_index_params_create(ZVEC_INDEX_TYPE_HNSW);

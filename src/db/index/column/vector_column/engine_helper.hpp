@@ -162,6 +162,8 @@ class ProximaEngineHelper {
         return search(core_interface::FlatQueryParam{});
       case IndexType::HNSW:
         return search(core_interface::HNSWQueryParam{});
+      case IndexType::SYMPHONY_QG:
+        return search(core_interface::SymphonyQGQueryParam{});
       case IndexType::HNSW_RABITQ:
         return search(core_interface::HNSWRabitqQueryParam{});
       case IndexType::IVF:
@@ -272,6 +274,20 @@ class ProximaEngineHelper {
               e->prefetch_offset =
                   p ? p->prefetch_offset() : d->prefetch_offset;
               e->prefetch_lines = p ? p->prefetch_lines() : d->prefetch_lines;
+            });
+        break;
+      case IndexType::SYMPHONY_QG:
+        if (const auto *qg =
+                dynamic_cast<const SymphonyQGQueryParams *>(params.get())) {
+          if (auto status = qg->validate(); !status.ok()) return status;
+        }
+        valid = _update_query_param<SymphonyQGQueryParams,
+                                    core_interface::SymphonyQGQueryParam>(
+            params, engine, defaults,
+            [](const auto *p, auto *e, const auto *d) {
+              e->ef_search = p ? p->ef() : d->ef_search;
+              e->distance_ratio = p ? p->distance_ratio() : d->distance_ratio;
+              e->use_landmarks = p ? p->use_landmarks() : d->use_landmarks;
             });
         break;
       case IndexType::HNSW_RABITQ:
@@ -401,6 +417,14 @@ class ProximaEngineHelper {
         }
         auto &ivf_query_param = ivf_query_param_result.value();
         return std::move(ivf_query_param);
+      }
+
+      case IndexType::SYMPHONY_QG: {
+        auto result =
+            _build_common_query_param<core_interface::SymphonyQGQueryParam>(
+                query_params);
+        if (!result) return tl::make_unexpected(result.error());
+        return std::move(result.value());
       }
 
       case IndexType::IVF_RABITQ: {
@@ -713,6 +737,24 @@ class ProximaEngineHelper {
         index_param_builder->with_pq_chunk_num(db_index_params->pq_chunk_num());
 
         return index_param_builder->build();
+      }
+
+      case IndexType::SYMPHONY_QG: {
+        auto builder = _build_common_index_param<
+            SymphonyQGIndexParams, core_interface::SymphonyQGIndexParamBuilder>(
+            field_schema);
+        if (!builder) return tl::make_unexpected(builder.error());
+        const auto &params = static_cast<const SymphonyQGIndexParams &>(
+            *field_schema.index_params());
+        builder.value()
+            ->with_ef_construction(params.ef_construction())
+            .with_storage_bits(params.storage_bits())
+            .with_initialization(
+                params.initialization() == SymphonyQGInitialization::PIPNN
+                    ? core_interface::SymphonyQGInitialization::kPiPNN
+                    : core_interface::SymphonyQGInitialization::kRandom)
+            .with_seed(params.seed());
+        return builder.value()->build();
       }
 
       case IndexType::VAMANA: {

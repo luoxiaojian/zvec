@@ -34,6 +34,8 @@ from zvec._zvec.param import (
     IvfRabitqQueryParam,
     OptimizeOption,
     QuantizerParam,
+    SymphonyQGIndexParam,
+    SymphonyQGQueryParam,
     VamanaIndexParam,
     VamanaQueryParam,
 )
@@ -59,6 +61,8 @@ __all__ = [
     "IvfRabitqQueryParam",
     "OptimizeOption",
     "QuantizerParam",
+    "SymphonyQGIndexParam",
+    "SymphonyQGQueryParam",
     "VamanaIndexParam",
     "VamanaQueryParam",
 ]

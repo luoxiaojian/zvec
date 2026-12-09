@@ -33,6 +33,8 @@ from .model.param import (
     IvfRabitqQueryParam,
     OptimizeOption,
     QuantizerParam,
+    SymphonyQGIndexParam,
+    SymphonyQGQueryParam,
     VamanaIndexParam,
     VamanaQueryParam,
 )
@@ -109,6 +111,8 @@ __all__: list = [
     "RrfReRanker",
     "Status",
     "StatusCode",
+    "SymphonyQGIndexParam",
+    "SymphonyQGQueryParam",
     "VamanaIndexParam",
     "VamanaQueryParam",
     "VectorQuery",

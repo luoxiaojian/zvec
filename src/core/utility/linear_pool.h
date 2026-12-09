@@ -52,6 +52,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <utility>
 #include <vector>
 #include <zvec/ailego/internal/platform.h>
 
@@ -87,7 +88,9 @@ struct LinearPool {
   LinearPool() = default;
 
   LinearPool(int ef, int capacity)
-      : ef_(ef), capacity_(capacity), data_(capacity_ + 1) {}
+      : ef_(ef),
+        capacity_(capacity),
+        data_(static_cast<size_t>(capacity_) + 1) {}
 
   friend void swap(LinearPool &lhs, LinearPool &rhs) {
     using std::swap;
@@ -119,15 +122,16 @@ struct LinearPool {
     size_ = cur_ = 0;
     ef_ = capacity;
     capacity_ = capacity;
-    if (data_.size() < static_cast<size_t>(capacity + 1)) {
-      data_.resize(capacity + 1);
+    const size_t required = static_cast<size_t>(capacity) + 1;
+    if (data_.size() < required) {
+      data_.resize(required);
     }
   }
 
   ailego_force_inline int find_bsearch(dist_t dist) {
     int lo = 0, hi = size_;
     while (lo < hi) {
-      int mid = (lo + hi) / 2;
+      int mid = lo + (hi - lo) / 2;
       if (data_[mid].distance > dist) {
         hi = mid;
       } else {
@@ -212,6 +216,13 @@ struct LinearPool {
 
   bool has_next() const {
     return cur_ < size_ && cur_ < ef_;
+  }
+  std::pair<uint32_t, dist_type> peek() const {
+    return {static_cast<uint32_t>(data_[cur_].id), data_[cur_].distance};
+  }
+  // Worst retained distance, valid for a nonempty full pool.
+  dist_type top_dist() const {
+    return data_[size_ - 1].distance;
   }
   int id(int i) const {
     return get_id(data_[i].id);

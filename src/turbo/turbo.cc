@@ -105,6 +105,7 @@
 #include "sse2/raw_int8/distance.h"
 #include "sse2/record_quantized_int4/distance.h"
 #include "sse2/record_quantized_int8/distance.h"
+#include "turbo/distance/common/asymmetric_fp16.h"
 #include "turbo/rotate/avx2/fht/fht.h"
 #include "turbo/rotate/avx2/opq/opq.h"
 #include "turbo/rotate/avx512/fht/fht.h"
@@ -164,13 +165,20 @@ constexpr CpuFeatureMask kCpuFeatureF16c = 1U << 2;
 constexpr CpuFeatureMask kCpuFeatureNeonFp16 = 1U << 3;
 constexpr CpuFeatureMask kCpuFeatureFma = 1U << 4;
 
+constexpr CpuFeatureMask kCpuFeatureUsableAvx2 = 1U << 5;
+constexpr CpuFeatureMask kCpuFeatureUsableAvx512 = 1U << 6;
+
 bool HasRequiredCpuFeatures(CpuFeatureMask required) {
   const auto &flags = zvec::ailego::internal::CpuFeatures::static_flags_;
   return ((required & kCpuFeatureAvx512Bw) == 0 || flags.AVX512BW) &&
          ((required & kCpuFeatureAvx512Dq) == 0 || flags.AVX512DQ) &&
          ((required & kCpuFeatureF16c) == 0 || flags.F16C) &&
          ((required & kCpuFeatureNeonFp16) == 0 || flags.FP16) &&
-         ((required & kCpuFeatureFma) == 0 || flags.FMA);
+         ((required & kCpuFeatureFma) == 0 || flags.FMA) &&
+         ((required & kCpuFeatureUsableAvx2) == 0 ||
+          flags.supports_avx2_target()) &&
+         ((required & kCpuFeatureUsableAvx512) == 0 ||
+          flags.supports_avx512_target());
 }
 
 bool CanUseKernel(CpuArchType requested_arch, CpuArchType kernel_arch,
@@ -584,6 +592,31 @@ constexpr KernelSet kKernelTable[] = {
      scalar::raw_numeric_batch_distance<int16_t, true>, nullptr},
 };
 
+struct AsymmetricKernels {
+  DataType object_type;
+  CpuArchType arch;
+  AsymmetricDistanceFunc squared_euclidean;
+  AsymmetricDistanceFunc inner_product;
+  AsymmetricDistanceFunc cosine;
+  CpuFeatureMask required{kCpuFeatureNone};
+  bool (*compiled)(){nullptr};
+};
+
+constexpr AsymmetricKernels kAsymmetricKernelTable[] = {
+    {DataType::kFp16, CpuArchType::kAVX512, avx512::squared_euclidean_fp32_fp16,
+     avx512::inner_product_fp32_fp16, avx512::cosine_fp32_fp16,
+     kCpuFeatureUsableAvx512, avx512::fp32_fp16_kernels_available},
+    {DataType::kFp16, CpuArchType::kAVX2, avx2::squared_euclidean_fp32_fp16,
+     avx2::inner_product_fp32_fp16, avx2::cosine_fp32_fp16,
+     kCpuFeatureUsableAvx2 | kCpuFeatureF16c | kCpuFeatureFma,
+     avx2::fp32_fp16_kernels_available},
+    {DataType::kFp16, CpuArchType::kNEON, neon::squared_euclidean_fp32_fp16,
+     neon::inner_product_fp32_fp16, neon::cosine_fp32_fp16, kCpuFeatureNone,
+     neon::fp32_fp16_kernels_available},
+    {DataType::kFp16, CpuArchType::kScalar, scalar::squared_euclidean_fp32_fp16,
+     scalar::inner_product_fp32_fp16, scalar::cosine_fp32_fp16},
+};
+
 // Interleaved blocks have a different input contract from contiguous-vector
 // kernels. Keep their factories separate while sharing runtime ISA gates.
 struct InterleavedKernelSet {
@@ -685,6 +718,29 @@ DistanceFunc get_distance_func(MetricType metric_type, DataType data_type,
   return get_distance_kernels(metric_type, data_type, quantize_type,
                               cpu_arch_type)
       .dist;
+}
+
+AsymmetricDistanceFunc get_asymmetric_distance_func(MetricType metric_type,
+                                                    DataType object_type,
+                                                    CpuArchType cpu_arch_type) {
+  for (const auto &k : kAsymmetricKernelTable) {
+    if (k.object_type != object_type ||
+        !CanUseKernel(cpu_arch_type, k.arch, k.required) ||
+        (k.compiled && !k.compiled())) {
+      continue;
+    }
+    switch (metric_type) {
+      case MetricType::kSquaredEuclidean:
+        return k.squared_euclidean;
+      case MetricType::kInnerProduct:
+        return k.inner_product;
+      case MetricType::kCosine:
+        return k.cosine;
+      default:
+        return nullptr;
+    }
+  }
+  return nullptr;
 }
 
 BatchDistanceFunc get_batch_distance_func(MetricType metric_type,

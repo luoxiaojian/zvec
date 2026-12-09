@@ -214,6 +214,7 @@ if(ZVEC_TOPK_TARGET_X86)
     endif()
     set_source_files_properties(
         distance/avx2/interleaved_many_to_many.cc
+        distance/avx2/fp16/asymmetric.cc
         rotate/avx2/fht/fht.cc
         rotate/avx2/opq/opq.cc
         PROPERTIES COMPILE_FLAGS "${_TURBO_INTERLEAVED_AVX2_FLAGS}")
@@ -230,6 +231,7 @@ if(ZVEC_TOPK_TARGET_X86)
     endif()
     set_source_files_properties(
         distance/avx512/interleaved_many_to_many.cc
+        distance/avx512/fp16/asymmetric.cc
         rotate/avx512/fht/fht.cc
         rotate/avx512/opq/opq.cc
         PROPERTIES COMPILE_FLAGS "${_TURBO_INTERLEAVED_AVX512_FLAGS}")
@@ -257,9 +259,10 @@ if(ZVEC_TOPK_TARGET_X86 AND NOT MSVC)
 endif()
 
 # The generic matrix kernel is compiled for the project's baseline. Enabling
-# a wider ISA in these two files must not silently fuse a multiply and add
+# a wider ISA for a kernel must not silently fuse a multiply and add
 # that the baseline rounds separately. With an FMA baseline, inherit its FP
-# contraction policy for the equivalent multiply/add expressions.
+# contraction policy for the equivalent multiply/add expressions. The AVX2
+# mixed FP16 L2 kernel keeps the same ordered product sum on both baselines.
 if(ZVEC_TOPK_TARGET_X86)
     unset(ZVEC_MATRIX_BASELINE_HAS_FMA CACHE)
     check_cxx_source_compiles([=[
@@ -268,24 +271,28 @@ if(ZVEC_TOPK_TARGET_X86)
         #endif
         int main() { return 0; }
     ]=] ZVEC_MATRIX_BASELINE_HAS_FMA)
+    if(MSVC)
+        set(_matrix_contract_flag "/fp:strict")
+    else()
+        set(_matrix_contract_flag "-ffp-contract=off")
+    endif()
+    set_property(SOURCE distance/avx2/fp16/asymmetric.cc
+                 APPEND PROPERTY COMPILE_OPTIONS ${_matrix_contract_flag})
     if(NOT ZVEC_MATRIX_BASELINE_HAS_FMA)
-        if(MSVC)
-            set(_matrix_contract_flag "/fp:strict")
-        else()
-            set(_matrix_contract_flag "-ffp-contract=off")
-        endif()
         set_property(SOURCE distance/avx2/interleaved_many_to_many.cc
                             distance/avx512/interleaved_many_to_many.cc
                      APPEND PROPERTY COMPILE_OPTIONS ${_matrix_contract_flag})
     endif()
 endif()
 
-# The joint interleaved kernel uses baseline AArch64 NEON and FP32 arithmetic,
+# These kernels use baseline AArch64 NEON and FP32 arithmetic,
 # including FP16-to-FP32 conversion; it does not require FEAT_FP16 arithmetic.
-# Keep this translation unit at the ISA promised by its runtime dispatch gate.
+# Keep these translation units at the ISA promised by their runtime dispatch gate.
 if(NOT MSVC AND _TURBO_TARGET_ARCH STREQUAL "arm64" AND
    (NOT CMAKE_OSX_ARCHITECTURES OR CMAKE_OSX_ARCHITECTURES STREQUAL "arm64"))
-    set_source_files_properties(distance/neon/interleaved_many_to_many.cc
+    set_source_files_properties(
+        distance/neon/interleaved_many_to_many.cc
+        distance/neon/fp16/asymmetric.cc
         PROPERTIES COMPILE_FLAGS "-march=armv8-a")
 endif()
 

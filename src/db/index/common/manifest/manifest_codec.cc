@@ -89,6 +89,13 @@ constexpr uint32_t kMaxDegree = 2;
 constexpr uint32_t kListSize = 3;
 constexpr uint32_t kPqChunkNum = 4;
 }  // namespace f_diskann
+namespace f_symphony_qg {
+constexpr uint32_t kBase = 1;
+constexpr uint32_t kEfConstruction = 2;
+constexpr uint32_t kStorageBits = 3;
+constexpr uint32_t kInitialization = 4;
+constexpr uint32_t kSeed = 5;
+}  // namespace f_symphony_qg
 namespace f_vamana {
 constexpr uint32_t kBase = 1;
 constexpr uint32_t kMaxDegree = 2;
@@ -116,6 +123,7 @@ constexpr uint32_t kVamana = 6;
 constexpr uint32_t kFts = 7;
 constexpr uint32_t kDiskann = 8;
 constexpr uint32_t kIvfRabitq = 9;
+constexpr uint32_t kSymphonyQG = 10;
 }  // namespace f_index_params
 namespace f_field {
 constexpr uint32_t kName = 1;
@@ -253,6 +261,50 @@ BaseParams MakeBase(const Params *params) {
   base.has_quantizer_param = true;
   base.quantizer_param = params->quantizer_param();
   return base;
+}
+
+void EncodeSymphonyQG(const SymphonyQGIndexParams *params, std::string *out) {
+  std::string base;
+  BaseParams fields;
+  fields.metric_type = params->metric_type();
+  EncodeBase(fields, &base);
+  Writer w(out);
+  w.put_message(f_symphony_qg::kBase, base);
+  w.put_varint(f_symphony_qg::kEfConstruction, params->ef_construction());
+  w.put_varint(f_symphony_qg::kStorageBits, params->storage_bits());
+  w.put_varint(f_symphony_qg::kInitialization,
+               static_cast<uint32_t>(params->initialization()));
+  if (params->seed() != 42)
+    w.put_varint(f_symphony_qg::kSeed, params->seed(), false);
+}
+
+IndexParams::Ptr DecodeSymphonyQG(std::string_view buf) {
+  auto params = std::make_shared<SymphonyQGIndexParams>();
+  Reader r(buf);
+  while (r.next()) {
+    switch (r.field()) {
+      case f_symphony_qg::kBase: {
+        auto base = DecodeBase(r.bytes());
+        params->set_metric_type(base.metric_type);
+        params->set_quantize_type(base.quantize_type);
+        break;
+      }
+      case f_symphony_qg::kStorageBits:
+        params->set_storage_bits(r.uint32_value());
+        break;
+      case f_symphony_qg::kInitialization:
+        params->set_initialization(
+            static_cast<SymphonyQGInitialization>(r.uint32_value()));
+        break;
+      case f_symphony_qg::kSeed:
+        params->set_seed(r.uint32_value());
+        break;
+      case f_symphony_qg::kEfConstruction:
+        params->set_ef_construction(r.int32_value());
+        break;
+    }
+  }
+  return params;
 }
 
 void EncodeHnsw(const HnswIndexParams *params, std::string *out) {
@@ -708,6 +760,12 @@ void ManifestCodec::EncodeIndexParams(const IndexParams *params,
         w.put_message(f_index_params::kIvf, payload);
       }
       break;
+    case IndexType::SYMPHONY_QG:
+      if (auto *p = dynamic_cast<const SymphonyQGIndexParams *>(params)) {
+        EncodeSymphonyQG(p, &payload);
+        w.put_message(f_index_params::kSymphonyQG, payload);
+      }
+      break;
     case IndexType::HNSW_RABITQ:
       if (auto *p = dynamic_cast<const HnswRabitqIndexParams *>(params)) {
         EncodeHnswRabitq(p, &payload);
@@ -760,6 +818,9 @@ IndexParams::Ptr ManifestCodec::DecodeIndexParams(std::string_view buf) {
         break;
       case f_index_params::kIvf:
         params = DecodeIvf(r.bytes());
+        break;
+      case f_index_params::kSymphonyQG:
+        params = DecodeSymphonyQG(r.bytes());
         break;
       case f_index_params::kHnswRabitq:
         params = DecodeHnswRabitq(r.bytes());

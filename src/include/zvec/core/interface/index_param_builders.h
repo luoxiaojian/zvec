@@ -275,6 +275,36 @@ class DiskAnnIndexParamBuilder
   }
 };
 
+class SymphonyQGIndexParamBuilder
+    : public BaseIndexParamBuilder<SymphonyQGIndexParamBuilder,
+                                   SymphonyQGIndexParam> {
+ public:
+  SymphonyQGIndexParamBuilder &with_ef_construction(int ef_construction) {
+    param->ef_construction = ef_construction;
+    return *this;
+  }
+
+  SymphonyQGIndexParamBuilder &with_storage_bits(uint32_t bits) {
+    param->storage_bits = bits;
+    return *this;
+  }
+
+  SymphonyQGIndexParamBuilder &with_initialization(
+      SymphonyQGInitialization value) {
+    param->initialization = value;
+    return *this;
+  }
+
+  SymphonyQGIndexParamBuilder &with_seed(uint32_t seed) {
+    param->seed = seed;
+    return *this;
+  }
+
+  SymphonyQGIndexParam::Pointer build() override {
+    return param;
+  }
+};
+
 class VamanaIndexParamBuilder
     : public BaseIndexParamBuilder<VamanaIndexParamBuilder, VamanaIndexParam> {
  public:
@@ -479,6 +509,30 @@ class HNSWRabitqQueryParamBuilder
 
   HNSWRabitqQueryParam::Pointer build() {
     return std::make_shared<HNSWRabitqQueryParam>(std::move(m_param));
+  }
+};
+
+class SymphonyQGQueryParamBuilder
+    : public BaseIndexQueryParamBuilder<SymphonyQGQueryParam,
+                                        SymphonyQGQueryParamBuilder> {
+ public:
+  SymphonyQGQueryParamBuilder &with_ef_search(uint32_t ef_search) {
+    m_param.ef_search = ef_search;
+    return *this;
+  }
+
+  SymphonyQGQueryParamBuilder &with_distance_ratio(float ratio) {
+    m_param.distance_ratio = ratio;
+    return *this;
+  }
+
+  SymphonyQGQueryParamBuilder &with_use_landmarks(bool enabled) {
+    m_param.use_landmarks = enabled;
+    return *this;
+  }
+
+  SymphonyQGQueryParam::Pointer build() {
+    return std::make_shared<SymphonyQGQueryParam>(m_param);
   }
 };
 

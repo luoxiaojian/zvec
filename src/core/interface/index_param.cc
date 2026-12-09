@@ -139,6 +139,10 @@ IVFIndexParam &IVFIndexParam::operator=(const IVFIndexParam &) = default;
 IVFIndexParam &IVFIndexParam::operator=(IVFIndexParam &&) = default;
 IVFIndexParam::~IVFIndexParam() = default;
 
+BaseIndexQueryParam::Pointer SymphonyQGQueryParam::clone() const {
+  return std::make_shared<SymphonyQGQueryParam>(*this);
+}
+
 BaseIndexQueryParam::Pointer VamanaQueryParam::clone() const {
   return std::make_shared<VamanaQueryParam>(*this);
 }
@@ -428,6 +432,30 @@ ailego::JsonObject IVFRabitqIndexParam::serialize_to_json_object(
     json_obj.set("sample_count", ailego::JsonValue(sample_count));
   }
   return json_obj;
+}
+
+ailego::JsonObject SymphonyQGIndexParam::serialize_to_json_object(
+    bool omit_empty_value) const {
+  auto json_obj = BaseIndexParam::serialize_to_json_object(omit_empty_value);
+  json_obj.set("ef_construction", ailego::JsonValue(ef_construction));
+  json_obj.set("storage_bits", ailego::JsonValue(storage_bits));
+  json_obj.set("initialization",
+               ailego::JsonValue(magic_enum::enum_name(initialization).data()));
+  json_obj.set("seed", ailego::JsonValue(seed));
+  return json_obj;
+}
+
+bool SymphonyQGIndexParam::deserialize_from_json_object(
+    const ailego::JsonObject &json_obj) {
+  if (!BaseIndexParam::deserialize_from_json_object(json_obj) ||
+      index_type != IndexType::kSymphonyQG) {
+    return false;
+  }
+  DESERIALIZE_VALUE_FIELD(json_obj, ef_construction);
+  DESERIALIZE_VALUE_FIELD(json_obj, storage_bits);
+  DESERIALIZE_ENUM_FIELD(json_obj, initialization, SymphonyQGInitialization);
+  DESERIALIZE_VALUE_FIELD(json_obj, seed);
+  return true;
 }
 
 ailego::JsonObject VamanaIndexParam::serialize_to_json_object(

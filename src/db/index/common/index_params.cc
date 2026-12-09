@@ -30,17 +30,7 @@ namespace zvec {
 
 namespace {
 
-Status validate_rabitq_params(MetricType metric, int total_bits) {
-  if (metric != MetricType::L2 && metric != MetricType::IP &&
-      metric != MetricType::COSINE) {
-    return Status::InvalidArgument("RabitQ supports L2/IP/COSINE metric; got ",
-                                   MetricTypeCodeBook::AsString(metric));
-  }
-  if (total_bits < 0 || total_bits > 9) {
-    return Status::InvalidArgument(
-        "RabitQ total_bits must be in [0, 9] (0 selects the default); got ",
-        total_bits);
-  }
+Status validate_rabitq_platform() {
 #if !RABITQ_SUPPORTED
   return Status::NotSupported(core::kRabitqUnsupportedPlatform);
 #endif
@@ -53,6 +43,20 @@ Status validate_rabitq_params(MetricType metric, int total_bits) {
         "RabitQ requires AVX2/FMA, AVX512F/BW/DQ, or NEON to be supported");
   }
   return Status::OK();
+}
+
+Status validate_rabitq_params(MetricType metric, int total_bits) {
+  if (metric != MetricType::L2 && metric != MetricType::IP &&
+      metric != MetricType::COSINE) {
+    return Status::InvalidArgument("RabitQ supports L2/IP/COSINE metric; got ",
+                                   MetricTypeCodeBook::AsString(metric));
+  }
+  if (total_bits < 0 || total_bits > 9) {
+    return Status::InvalidArgument(
+        "RabitQ total_bits must be in [0, 9] (0 selects the default); got ",
+        total_bits);
+  }
+  return validate_rabitq_platform();
 }
 
 }  // namespace
@@ -135,6 +139,28 @@ Status VectorIndexParams::validate() const {
     }
   }
   return Status::OK();
+}
+
+Status SymphonyQGIndexParams::validate() const {
+  if (metric_type_ != MetricType::L2 ||
+      quantize_type_ != QuantizeType::UNDEFINED || enable_rotate()) {
+    return Status::InvalidArgument(
+        "SYMPHONY_QG requires L2 and FP32 input without an external quantizer");
+  }
+  if (ef_construction_ <= 0) {
+    return Status::InvalidArgument(
+        "SYMPHONY_QG ef_construction must be positive");
+  }
+  if (storage_bits_ != 0 && storage_bits_ != 16 && storage_bits_ != 4) {
+    return Status::InvalidArgument(
+        "SYMPHONY_QG storage_bits must be 0, 16, or 4");
+  }
+  if (initialization_ != SymphonyQGInitialization::PIPNN &&
+      initialization_ != SymphonyQGInitialization::RANDOM) {
+    return Status::InvalidArgument("SYMPHONY_QG init must be pipnn or random");
+  }
+  if (auto status = VectorIndexParams::validate(); !status.ok()) return status;
+  return validate_rabitq_platform();
 }
 
 Status HnswRabitqIndexParams::validate() const {

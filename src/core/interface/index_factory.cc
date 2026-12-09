@@ -55,6 +55,8 @@ Index::Pointer IndexFactory::CreateAndInitIndex(const BaseIndexParam &param) {
 #endif
   } else if (param.index_type == IndexType::kVamana) {
     ptr = std::make_shared<VamanaIndex>();
+  } else if (param.index_type == IndexType::kSymphonyQG) {
+    ptr = std::make_shared<SymphonyQGIndex>();
   } else {
     LOG_ERROR("Unsupported index type: ");
     return nullptr;
@@ -132,6 +134,10 @@ BaseIndexParam::Pointer IndexFactory::DeserializeIndexParamFromJson(
       }
       return param;
     }
+    case IndexType::kSymphonyQG: {
+      auto param = std::make_shared<SymphonyQGIndexParam>();
+      return param->deserialize_from_json(json_str) ? param : nullptr;
+    }
     case IndexType::kVamana: {
       VamanaIndexParam::Pointer param = std::make_shared<VamanaIndexParam>();
       if (!param->deserialize_from_json(json_str)) {
@@ -206,6 +212,17 @@ std::string IndexFactory::QueryParamSerializeToJson(const QueryParamType &param,
       json_obj.set("ef_search", ailego::JsonValue(param.ef_search));
     }
     index_type = IndexType::kHNSWRabitq;
+  } else if constexpr (std::is_same_v<QueryParamType, SymphonyQGQueryParam>) {
+    if (!omit_empty_value || param.ef_search != 0) {
+      json_obj.set("ef_search", ailego::JsonValue(param.ef_search));
+    }
+    if (!omit_empty_value || param.distance_ratio != 0.0f) {
+      json_obj.set("distance_ratio", ailego::JsonValue(param.distance_ratio));
+    }
+    if (!omit_empty_value || param.use_landmarks) {
+      json_obj.set("use_landmarks", ailego::JsonValue(param.use_landmarks));
+    }
+    index_type = IndexType::kSymphonyQG;
   } else if constexpr (std::is_same_v<QueryParamType, IVFRabitqQueryParam>) {
     if (!omit_empty_value || param.nprobe != 0) {
       json_obj.set("nprobe", ailego::JsonValue(param.nprobe));
@@ -344,6 +361,21 @@ typename QueryParamType::Pointer IndexFactory::QueryParamDeserializeFromJson(
         return nullptr;
       }
       return param;
+    } else if (index_type == IndexType::kSymphonyQG) {
+      auto param = std::make_shared<SymphonyQGQueryParam>();
+      if (!parse_common_fields(param)) {
+        return nullptr;
+      }
+      if (!extract_value_from_json(json_obj, "ef_search", param->ef_search,
+                                   tmp_json_value) ||
+          !extract_value_from_json(json_obj, "distance_ratio",
+                                   param->distance_ratio, tmp_json_value) ||
+          !extract_value_from_json(json_obj, "use_landmarks",
+                                   param->use_landmarks, tmp_json_value)) {
+        LOG_ERROR("Failed to deserialize SymphonyQG query parameters");
+        return nullptr;
+      }
+      return param;
     } else if (index_type == IndexType::kIVFRabitq) {
       auto param = std::make_shared<IVFRabitqQueryParam>();
       if (!parse_common_fields(param)) {
@@ -422,11 +454,21 @@ typename QueryParamType::Pointer IndexFactory::QueryParamDeserializeFromJson(
         LOG_ERROR("Failed to deserialize nprobe");
         return nullptr;
       }
-    } else if constexpr (std::is_same_v<QueryParamType, HNSWRabitqQueryParam>) {
+    } else if constexpr (std::is_same_v<QueryParamType, HNSWRabitqQueryParam> ||
+                         std::is_same_v<QueryParamType, SymphonyQGQueryParam>) {
       if (!extract_value_from_json(json_obj, "ef_search", param->ef_search,
                                    tmp_json_value)) {
         LOG_ERROR("Failed to deserialize ef_search");
         return nullptr;
+      }
+      if constexpr (std::is_same_v<QueryParamType, SymphonyQGQueryParam>) {
+        if (!extract_value_from_json(json_obj, "distance_ratio",
+                                     param->distance_ratio, tmp_json_value) ||
+            !extract_value_from_json(json_obj, "use_landmarks",
+                                     param->use_landmarks, tmp_json_value)) {
+          LOG_ERROR("Failed to deserialize SymphonyQG query parameters");
+          return nullptr;
+        }
       }
     } else if constexpr (std::is_same_v<QueryParamType, IVFRabitqQueryParam>) {
       if (!extract_value_from_json(json_obj, "nprobe", param->nprobe,
@@ -476,6 +518,12 @@ template HNSWQueryParam::Pointer IndexFactory::QueryParamDeserializeFromJson<
     HNSWQueryParam>(const std::string &json_str);
 template IVFQueryParam::Pointer IndexFactory::QueryParamDeserializeFromJson<
     IVFQueryParam>(const std::string &json_str);
+template std::string
+IndexFactory::QueryParamSerializeToJson<SymphonyQGQueryParam>(
+    const SymphonyQGQueryParam &param, bool omit_empty_value);
+template SymphonyQGQueryParam::Pointer
+IndexFactory::QueryParamDeserializeFromJson<SymphonyQGQueryParam>(
+    const std::string &json_str);
 template std::string IndexFactory::QueryParamSerializeToJson<VamanaQueryParam>(
     const VamanaQueryParam &param, bool omit_empty_value);
 template VamanaQueryParam::Pointer IndexFactory::QueryParamDeserializeFromJson<

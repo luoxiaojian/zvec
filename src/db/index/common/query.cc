@@ -193,6 +193,21 @@ Status QueryTarget::validate(const FieldSchema *schema,
         IndexTypeCodeBook::AsString(schema->index_type()), " but got ",
         IndexTypeCodeBook::AsString(query_params->type()));
   }
+  if (query_params && query_params->type() == IndexType::SYMPHONY_QG) {
+    auto *params =
+        dynamic_cast<const SymphonyQGQueryParams *>(query_params.get());
+    if (!params) {
+      return Status::InvalidArgument(
+          "SYMPHONY_QG requires SymphonyQGQueryParams");
+    }
+    if (auto status = params->validate(); !status.ok()) return status;
+    auto *index = dynamic_cast<const SymphonyQGIndexParams *>(
+        schema->index_params().get());
+    if (index && index->storage_bits() == 4 && params->use_landmarks()) {
+      return Status::InvalidArgument(
+          "SYMPHONY_QG use_landmarks requires FP32 or FP16 objects");
+    }
+  }
   // Validate refinement support for the field and configured index.
   if (query_params && query_params->is_using_refiner()) {
     if (schema->is_sparse_vector()) {

@@ -12,17 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 //
-// This translation unit hosts the AVX2-accelerated push_block implementation
-// for BlockHeap. The build system compiles this .cc with an AVX2-capable
-// `-march` when the toolchain/host supports it (see src/core/CMakeLists.txt
-// and src/core/utility/CMakeLists.txt); otherwise the scalar fallback below
-// is used. Callers must still runtime-gate invocation on CpuFeatures::AVX2
-// because a binary compiled on an AVX2 host may be deployed on a lower-arch
-// machine, in which case the AVX2 code here would fault.
-
-// linear_pool.h (pulled in by block_heap.h) uses printf but does not
-// #include <cstdio>; include it here before block_heap.h so the template
-// non-dependent name lookup at definition time succeeds.
 #include "block_heap.h"
 #include <algorithm>
 #include <cstddef>
@@ -133,9 +122,9 @@ void BlockHeap::push_block(const float *distances, const uint32_t *nodes,
   const int32_t tmp_size = static_cast<int32_t>(tmp_.size());
   int32_t i = old_data_size - 1;
   int32_t j = tmp_size - 1;
-  int32_t write_pos = old_data_size + tmp_size - 1;
-  data_.resize(std::min(static_cast<size_t>(old_data_size + tmp_size),
-                        static_cast<size_t>(ef_)));
+  const int64_t merged_size = static_cast<int64_t>(old_data_size) + tmp_size;
+  int64_t write_pos = merged_size - 1;
+  data_.resize(static_cast<size_t>(std::min<int64_t>(merged_size, ef_)));
   // Drop the overflow tail (entries past ef_): advance i/j without writing,
   // since data_[write_pos] would be out of bounds.
   while (write_pos >= ef_) {

@@ -54,6 +54,7 @@ if(RABITQ_SUPPORTED)
   message(STATUS "BUILD RABITQ")
   cc_directory(hnsw_rabitq)
   cc_directory(ivf_rabitq)
+  cc_directory(symphony_qg)
 else()
   message(STATUS "NOT BUILD RABITQ")
   # Empty stub library when RaBitQ is disabled for this build

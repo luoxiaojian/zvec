@@ -14,6 +14,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <limits>
 #include <memory>
@@ -276,8 +277,8 @@ class ZVEC_CORE_API Index {
 
    private:
     Index &index_;
-    core::IndexContext::Pointer diskann_;
-    core::IndexContext::Pointer *context_{&diskann_};
+    core::IndexContext::Pointer owned_;
+    core::IndexContext::Pointer *context_{&owned_};
     int status_{core::IndexError_Runtime};
     bool reusable_{false};
   };
@@ -289,7 +290,7 @@ class ZVEC_CORE_API Index {
   std::shared_ptr<DiskAnnContextRegistry> diskann_contexts_;
 
  protected:
-  bool is_trained_{false};
+  std::atomic<bool> is_trained_{false};
   // Trained streaming quantizers open their empty target after merge training.
   bool pending_quantizer_training_{false};
 
@@ -477,6 +478,40 @@ class ZVEC_CORE_API HNSWIndex : public Index {
   bool use_legacy_pipeline_{false};
   std::string file_path_;
   StorageOptions storage_options_{};
+};
+
+class ZVEC_CORE_API SymphonyQGIndex : public Index {
+ public:
+  int open(const std::string &path, StorageOptions options) override;
+  int add(const VectorData &vector, uint32_t key) override;
+  int train() override;
+  int merge(const std::vector<Index::Pointer> &indexes,
+            const IndexFilter &filter,
+            const MergeOptions &options = {}) override;
+  BaseIndexParam::Pointer get_param() const override;
+
+ protected:
+  int create_and_init_streamer(const BaseIndexParam &param) override;
+  int _prepare_for_search(const VectorData &query,
+                          const BaseIndexQueryParam::Pointer &param,
+                          core::IndexContext::Pointer &context) override;
+  int _dense_fetch(uint32_t key, VectorDataBuffer *vector) override;
+
+ private:
+  int reset_builder(uint32_t max_threads = 0, bool compact_fp16 = false);
+  core::IndexProvider::Pointer fp16_compaction_source(
+      const Index::Pointer &source) const;
+  int publish();
+
+  SymphonyQGIndexParam settings_;
+  std::string path_;
+  std::mutex build_mutex_;
+  class PendingRows;
+  std::shared_ptr<PendingRows> pending_;
+  // A failed dump or reopen can be retried without repeating graph
+  // construction.
+  enum class BuildStage { kCollecting, kBuilt, kDumped };
+  BuildStage build_stage_{BuildStage::kCollecting};
 };
 
 class ZVEC_CORE_API VamanaIndex : public Index {

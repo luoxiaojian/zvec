@@ -708,11 +708,13 @@ int MixedStreamerReducer::reduce_with_builder(const IndexFilter &filter) {
 
   AILEGO_DEFER([&]() { holder->set_stop_flag(nullptr); });
   IndexHolder::Pointer target_holder = holder;
-  // IVF and DiskAnn propagate source read failures during dump.
+  // IVF and DiskAnn propagate source read failures during dump. SymphonyQG
+  // consumes and checks the iterator during build, before releasing the source.
   // Other builders retain an owned multipass snapshot, as before, so their
   // dump paths never depend on a source provider or its deferred error state.
   if (target_builder_->name() != "IVFBuilder" &&
-      target_builder_->name() != "DiskAnnBuilder") {
+      target_builder_->name() != "DiskAnnBuilder" &&
+      target_builder_->name() != "SymphonyQGBuilder") {
     switch (holder->data_type()) {
       case IndexMeta::DataType::DT_FP32:
         ret = MaterializeMergedInput<IndexMeta::DataType::DT_FP32, float>(

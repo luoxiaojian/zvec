@@ -72,9 +72,12 @@ enum class IndexType {
   kDiskAnn,
   kVamana,
   kIVFRabitq,
+  kSymphonyQG,
 };
 
 enum class IVFSearchMethod { kBF, kHNSW };
+
+enum class SymphonyQGInitialization { kPiPNN, kRandom };
 
 enum class MetricType {
   kNone,
@@ -445,6 +448,31 @@ struct ZVEC_CORE_API HNSWIndexParam : public BaseIndexParam {
       const ailego::JsonObject &json_obj) override;
   ailego::JsonObject serialize_to_json_object(
       bool omit_empty_value = false) const override;
+};
+
+struct ZVEC_CORE_API SymphonyQGIndexParam : public BaseIndexParam {
+  using Pointer = std::shared_ptr<SymphonyQGIndexParam>;
+  int ef_construction = kDefaultSymphonyQGEfConstruction;
+  uint32_t storage_bits = 0;
+  uint32_t seed = 42;
+  SymphonyQGInitialization initialization = SymphonyQGInitialization::kPiPNN;
+
+  SymphonyQGIndexParam() : BaseIndexParam(IndexType::kSymphonyQG) {}
+
+ protected:
+  bool deserialize_from_json_object(
+      const ailego::JsonObject &json_obj) override;
+  ailego::JsonObject serialize_to_json_object(
+      bool omit_empty_value = false) const override;
+};
+
+struct ZVEC_CORE_API SymphonyQGQueryParam : public BaseIndexQueryParam {
+  using Pointer = std::shared_ptr<SymphonyQGQueryParam>;
+  uint32_t ef_search = kDefaultSymphonyQGEfSearch;
+  float distance_ratio = 0.0f;
+  bool use_landmarks = false;
+
+  BaseIndexQueryParam::Pointer clone() const override;
 };
 
 struct ZVEC_CORE_API VamanaIndexParam : public BaseIndexParam {
