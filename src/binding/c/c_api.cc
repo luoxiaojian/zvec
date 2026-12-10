@@ -785,7 +785,7 @@ void zvec_clear_error(void) {
 // Helper functions: convert internal status to error code
 static zvec_error_code_t status_to_error_code(const zvec::Status &status) {
   if (status.code() < zvec::StatusCode::OK ||
-      status.code() > zvec::StatusCode::UNKNOWN) {
+      status.code() > zvec::StatusCode::CANCELLED) {
     set_last_error("Unexpected status code: " +
                    std::to_string(static_cast<int>(status.code())));
     return ZVEC_ERROR_UNKNOWN;
@@ -2825,6 +2825,8 @@ const char *zvec_error_code_to_string(zvec_error_code_t error_code) {
       return "NOT_SUPPORTED";
     case ZVEC_ERROR_UNKNOWN:
       return "UNKNOWN";
+    case ZVEC_ERROR_CANCELLED:
+      return "CANCELLED";
     default:
       return "UNKNOWN_ERROR_CODE";
   }
@@ -4775,6 +4777,13 @@ zvec_error_code_t zvec_doc_to_detail_string(const zvec_doc_t *doc, char **detail
 // Collection functions implementation
 // =============================================================================
 
+struct zvec_collection_t {
+  const zvec::Collection::Ptr owner;
+  // Cache the address at open so a signal handler can request cancellation
+  // without invoking a shared_ptr member function.
+  zvec::Collection *const instance{owner.get()};
+};
+
 zvec_error_code_t zvec_collection_create_and_open(
     const char *path, const zvec_collection_schema_t *schema,
     const zvec_collection_options_t *options, zvec_collection_t **collection) {
@@ -4809,8 +4818,7 @@ zvec_error_code_t zvec_collection_create_and_open(
       zvec_error_code_t error_code = handle_expected_result(result);
 
       if (error_code == ZVEC_OK) {
-        *collection = reinterpret_cast<zvec_collection_t *>(
-            new std::shared_ptr<zvec::Collection>(std::move(result.value())));
+        *collection = new zvec_collection_t{std::move(result.value())};
       }
 
       return error_code;)
@@ -4837,8 +4845,7 @@ zvec_error_code_t zvec_collection_open(const char *path,
       zvec_error_code_t error_code = handle_expected_result(result);
 
       if (error_code == ZVEC_OK) {
-        *collection = reinterpret_cast<zvec_collection_t *>(
-            new std::shared_ptr<zvec::Collection>(std::move(result.value())));
+        *collection = new zvec_collection_t{std::move(result.value())};
       }
 
       return error_code;)
@@ -4852,7 +4859,7 @@ zvec_error_code_t zvec_collection_close(zvec_collection_t *collection) {
 
   ZVEC_TRY_RETURN_ERROR(
       "Exception occurred",
-      delete reinterpret_cast<std::shared_ptr<zvec::Collection> *>(collection);
+      delete collection;
       return ZVEC_OK;)
 }
 
@@ -4864,9 +4871,7 @@ zvec_error_code_t zvec_collection_destroy(zvec_collection_t *collection) {
 
   ZVEC_TRY_RETURN_ERROR(
       "Exception occurred",
-      auto &coll =
-          *reinterpret_cast<std::shared_ptr<zvec::Collection> *>(collection);
-      zvec::Status status = coll->destroy();
+      zvec::Status status = collection->instance->destroy();
       return handle_status(status);)
 }
 
@@ -4878,9 +4883,7 @@ zvec_error_code_t zvec_collection_flush(zvec_collection_t *collection) {
 
   ZVEC_TRY_RETURN_ERROR(
       "Exception occurred",
-      auto &coll =
-          *reinterpret_cast<std::shared_ptr<zvec::Collection> *>(collection);
-      zvec::Status status = coll->flush();
+      zvec::Status status = collection->instance->flush();
 
       return handle_status(status);)
 }
@@ -4894,9 +4897,7 @@ zvec_error_code_t zvec_collection_get_schema(const zvec_collection_t *collection
 
   ZVEC_TRY_RETURN_ERROR(
       "Exception occurred",
-      auto &coll = *reinterpret_cast<const std::shared_ptr<zvec::Collection> *>(
-          collection);
-      auto result = coll->schema();
+      auto result = collection->instance->schema();
 
       zvec_error_code_t error_code = handle_expected_result(result);
       if (error_code == ZVEC_OK) {
@@ -4919,10 +4920,7 @@ zvec_error_code_t zvec_collection_get_options(const zvec_collection_t *collectio
 
   ZVEC_TRY_RETURN_ERROR(
       "Failed to get collection options",
-      auto collection_ptr =
-          reinterpret_cast<const std::shared_ptr<zvec::Collection> *>(
-              collection);
-      auto result = (*collection_ptr)->options();
+      auto result = collection->instance->options();
 
       if (!result.has_value()) {
         set_last_error("Failed to get collection option: " +
@@ -4946,10 +4944,7 @@ zvec_error_code_t zvec_collection_get_stats(const zvec_collection_t *collection,
 
   ZVEC_TRY_RETURN_ERROR(
       "Failed to get detailed collection stats",
-      auto collection_ptr =
-          reinterpret_cast<const std::shared_ptr<zvec::Collection> *>(
-              collection);
-      auto result = (*collection_ptr)->stats();
+      auto result = collection->instance->stats();
 
       if (!result.has_value()) {
         set_last_error("Failed to get collection stats: " +
@@ -6781,14 +6776,13 @@ zvec_error_code_t zvec_collection_create_index(
 
   ZVEC_TRY_RETURN_ERROR(
     "Exception in zvec_collection_create_index",
-    auto coll_ptr =
-        reinterpret_cast<std::shared_ptr<zvec::Collection> *>(collection);
     std::string field_name_str(column_name);
 
     auto *cpp_params =
         reinterpret_cast<const zvec::IndexParams *>(index_params);
     auto index_params_ptr = cpp_params->clone();
-    auto status = (*coll_ptr)->create_index(field_name_str, index_params_ptr);
+    auto status =
+        collection->instance->create_index(field_name_str, index_params_ptr);
     return handle_status(status);)
 }
 
@@ -6808,9 +6802,7 @@ zvec_error_code_t zvec_collection_drop_index(zvec_collection_t *collection,
 
   ZVEC_TRY_RETURN_ERROR(
       "Exception occurred",
-      auto coll_ptr =
-          reinterpret_cast<std::shared_ptr<zvec::Collection> *>(collection);
-      zvec::Status status = (*coll_ptr)->drop_index(column_name);
+      zvec::Status status = collection->instance->drop_index(column_name);
       return handle_status(status);)
 }
 
@@ -6827,10 +6819,13 @@ zvec_error_code_t zvec_collection_optimize(zvec_collection_t *collection) {
 
   ZVEC_TRY_RETURN_ERROR(
       "Exception occurred",
-      auto coll_ptr =
-          reinterpret_cast<std::shared_ptr<zvec::Collection> *>(collection);
-      zvec::Status status = (*coll_ptr)->optimize();
+      zvec::Status status = collection->instance->optimize();
       return handle_status(status);)
+}
+
+bool zvec_collection_cancel_optimize(zvec_collection_t *collection) {
+  if (!collection) return false;
+  return collection->instance->cancel_optimize();
 }
 
 // =============================================================================
@@ -6855,9 +6850,6 @@ zvec_error_code_t zvec_collection_add_column(zvec_collection_t *collection,
 
   ZVEC_TRY_RETURN_ERROR(
       "Exception occurred",
-      auto coll_ptr =
-          reinterpret_cast<std::shared_ptr<zvec::Collection> *>(collection);
-
       // Deep copy the schema - caller retains ownership
       auto *cpp_schema =
           reinterpret_cast<const zvec::FieldSchema *>(field_schema);
@@ -6865,7 +6857,7 @@ zvec_error_code_t zvec_collection_add_column(zvec_collection_t *collection,
           std::make_shared<zvec::FieldSchema>(*cpp_schema);
 
       std::string expr = expression ? expression : "";
-      zvec::Status status = (*coll_ptr)->add_column(schema, expr);
+      zvec::Status status = collection->instance->add_column(schema, expr);
 
       return handle_status(status);)
 }
@@ -6886,9 +6878,7 @@ zvec_error_code_t zvec_collection_drop_column(zvec_collection_t *collection,
 
   ZVEC_TRY_RETURN_ERROR(
       "Exception occurred",
-      auto coll_ptr =
-          reinterpret_cast<std::shared_ptr<zvec::Collection> *>(collection);
-      zvec::Status status = (*coll_ptr)->drop_column(column_name);
+      zvec::Status status = collection->instance->drop_column(column_name);
 
       return handle_status(status);)
 }
@@ -6904,8 +6894,6 @@ zvec_error_code_t zvec_collection_alter_column(
 
   ZVEC_TRY_RETURN_ERROR(
       "Exception occurred",
-      auto coll_ptr =
-          reinterpret_cast<std::shared_ptr<zvec::Collection> *>(collection);
       std::string rename = new_name ? new_name : "";
 
       // Deep copy the schema - caller retains ownership and must call
@@ -6919,7 +6907,7 @@ zvec_error_code_t zvec_collection_alter_column(
       }
 
       zvec::Status status =
-          (*coll_ptr)->alter_column(column_name, rename, schema);
+          collection->instance->alter_column(column_name, rename, schema);
       return handle_status(status);)
 }
 
@@ -6943,16 +6931,13 @@ zvec_error_code_t zvec_collection_insert(zvec_collection_t *collection,
 
   ZVEC_TRY_RETURN_ERROR(
       "Exception in zvec_collection_insert_docs",
-      auto coll_ptr =
-          reinterpret_cast<std::shared_ptr<zvec::Collection> *>(collection);
-
       auto converted_docs = convert_zvec_docs_to_internal(docs, doc_count);
       if (!converted_docs.has_value()) {
         return handle_status(converted_docs.error());
       }
       auto &internal_docs = converted_docs.value();
 
-      auto result = (*coll_ptr)->insert(internal_docs);
+      auto result = collection->instance->insert(internal_docs);
       zvec_error_code_t error_code = handle_expected_result(result);
 
       if (error_code == ZVEC_OK) {
@@ -6989,16 +6974,13 @@ zvec_error_code_t zvec_collection_insert_with_results(zvec_collection_t *collect
 
   ZVEC_TRY_RETURN_ERROR(
       "Exception in zvec_collection_insert_with_results",
-      auto coll_ptr =
-          reinterpret_cast<std::shared_ptr<zvec::Collection> *>(collection);
-
       auto converted_docs = convert_zvec_docs_to_internal(docs, doc_count);
       if (!converted_docs.has_value()) {
         return handle_status(converted_docs.error());
       }
       auto &internal_docs = converted_docs.value();
 
-      auto result = (*coll_ptr)->insert(internal_docs);
+      auto result = collection->instance->insert(internal_docs);
       zvec_error_code_t error_code = handle_expected_result(result);
 
       if (error_code != ZVEC_OK) { return error_code; }
@@ -7022,16 +7004,13 @@ zvec_error_code_t zvec_collection_update(zvec_collection_t *collection,
 
   ZVEC_TRY_RETURN_ERROR(
       "Exception occurred",
-      auto coll_ptr =
-          reinterpret_cast<std::shared_ptr<zvec::Collection> *>(collection);
-
       auto converted_docs = convert_zvec_docs_to_internal(docs, doc_count);
       if (!converted_docs.has_value()) {
         return handle_status(converted_docs.error());
       }
       auto &internal_docs = converted_docs.value();
 
-      auto result = (*coll_ptr)->update(internal_docs);
+      auto result = collection->instance->update(internal_docs);
       zvec_error_code_t error_code = handle_expected_result(result);
 
       if (error_code == ZVEC_OK) {
@@ -7065,16 +7044,13 @@ zvec_error_code_t zvec_collection_update_with_results(zvec_collection_t *collect
 
   ZVEC_TRY_RETURN_ERROR(
       "Exception in zvec_collection_update_with_results",
-      auto coll_ptr =
-          reinterpret_cast<std::shared_ptr<zvec::Collection> *>(collection);
-
       auto converted_docs = convert_zvec_docs_to_internal(docs, doc_count);
       if (!converted_docs.has_value()) {
         return handle_status(converted_docs.error());
       }
       auto &internal_docs = converted_docs.value();
 
-      auto result = (*coll_ptr)->update(internal_docs);
+      auto result = collection->instance->update(internal_docs);
       zvec_error_code_t error_code = handle_expected_result(result);
 
       if (error_code != ZVEC_OK) { return error_code; }
@@ -7098,16 +7074,13 @@ zvec_error_code_t zvec_collection_upsert(zvec_collection_t *collection,
 
   ZVEC_TRY_RETURN_ERROR(
       "Exception occurred",
-      auto coll_ptr =
-          reinterpret_cast<std::shared_ptr<zvec::Collection> *>(collection);
-
       auto converted_docs = convert_zvec_docs_to_internal(docs, doc_count);
       if (!converted_docs.has_value()) {
         return handle_status(converted_docs.error());
       }
       auto &internal_docs = converted_docs.value();
 
-      auto result = (*coll_ptr)->upsert(internal_docs);
+      auto result = collection->instance->upsert(internal_docs);
       zvec_error_code_t error_code = handle_expected_result(result);
 
       if (error_code == ZVEC_OK) {
@@ -7141,16 +7114,13 @@ zvec_error_code_t zvec_collection_upsert_with_results(zvec_collection_t *collect
 
   ZVEC_TRY_RETURN_ERROR(
       "Exception in zvec_collection_upsert_with_results",
-      auto coll_ptr =
-          reinterpret_cast<std::shared_ptr<zvec::Collection> *>(collection);
-
       auto converted_docs = convert_zvec_docs_to_internal(docs, doc_count);
       if (!converted_docs.has_value()) {
         return handle_status(converted_docs.error());
       }
       auto &internal_docs = converted_docs.value();
 
-      auto result = (*coll_ptr)->upsert(internal_docs);
+      auto result = collection->instance->upsert(internal_docs);
       zvec_error_code_t error_code = handle_expected_result(result);
 
       if (error_code != ZVEC_OK) { return error_code; }
@@ -7172,9 +7142,6 @@ zvec_error_code_t zvec_collection_delete(zvec_collection_t *collection,
 
   ZVEC_TRY_RETURN_ERROR(
       "Exception occurred",
-      auto coll_ptr =
-          reinterpret_cast<std::shared_ptr<zvec::Collection> *>(collection);
-
       std::vector<std::string> primary_keys; primary_keys.reserve(pk_count);
       for (size_t i = 0; i < pk_count; ++i) {
         if (pks[i]) {
@@ -7182,7 +7149,7 @@ zvec_error_code_t zvec_collection_delete(zvec_collection_t *collection,
         }
       }
 
-      auto result = (*coll_ptr)->delete_(primary_keys);
+      auto result = collection->instance->delete_(primary_keys);
       zvec_error_code_t error_code = handle_expected_result(result);
 
       if (error_code == ZVEC_OK) {
@@ -7217,9 +7184,6 @@ zvec_error_code_t zvec_collection_delete_with_results(zvec_collection_t *collect
 
   ZVEC_TRY_RETURN_ERROR(
       "Exception in zvec_collection_delete_with_results",
-      auto coll_ptr =
-          reinterpret_cast<std::shared_ptr<zvec::Collection> *>(collection);
-
       std::vector<std::string> primary_keys; primary_keys.reserve(pk_count);
       for (size_t i = 0; i < pk_count; ++i) {
         if (pks[i]) {
@@ -7229,7 +7193,7 @@ zvec_error_code_t zvec_collection_delete_with_results(zvec_collection_t *collect
         }
       }
 
-      auto result = (*coll_ptr)->delete_(primary_keys);
+      auto result = collection->instance->delete_(primary_keys);
       zvec_error_code_t error_code = handle_expected_result(result);
 
       if (error_code != ZVEC_OK) { return error_code; }
@@ -7247,10 +7211,8 @@ zvec_error_code_t zvec_collection_delete_by_filter(zvec_collection_t *collection
 
   ZVEC_TRY_RETURN_ERROR(
       "Exception occurred",
-      auto coll_ptr =
-          reinterpret_cast<std::shared_ptr<zvec::Collection> *>(collection);
-
-      auto status = (*coll_ptr)->delete_by_filter(filter); if (!status.ok()) {
+      auto status = collection->instance->delete_by_filter(filter);
+      if (!status.ok()) {
         return handle_status(status);
       } 
       return ZVEC_OK;)
@@ -7402,15 +7364,11 @@ zvec_error_code_t zvec_collection_query(const zvec_collection_t *collection,
 
   ZVEC_TRY_RETURN_ERROR(
       "Exception occurred",
-      auto coll_ptr =
-          reinterpret_cast<const std::shared_ptr<zvec::Collection> *>(
-              collection);
-
       // zvec_vector_query_t wraps zvec::SearchQuery internally.
       auto *internal_query =
           reinterpret_cast<const zvec::SearchQuery *>(query);
 
-      auto result = (*coll_ptr)->query(*internal_query);
+      auto result = collection->instance->query(*internal_query);
       zvec_error_code_t error_code = handle_expected_result(result);
 
       if (error_code == ZVEC_OK) {
@@ -7448,12 +7406,10 @@ zvec_error_code_t zvec_collection_group_by_query(
 
   ZVEC_TRY_RETURN_ERROR(
       "Failed to execute grouped vector query",
-      auto *coll_ptr =
-          reinterpret_cast<const std::shared_ptr<zvec::Collection> *>(collection);
       auto *internal_query =
           reinterpret_cast<const zvec::GroupByVectorQuery *>(query);
 
-      auto result = (*coll_ptr)->group_by_query(*internal_query);
+      auto result = collection->instance->group_by_query(*internal_query);
       auto error_code = handle_expected_result(result);
       if (error_code != ZVEC_OK) return error_code;
       auto &groups = result.value();
@@ -7501,14 +7457,10 @@ zvec_error_code_t zvec_collection_multi_query(
 
   ZVEC_TRY_RETURN_ERROR(
       "Exception occurred",
-      auto coll_ptr =
-          reinterpret_cast<const std::shared_ptr<zvec::Collection> *>(
-              collection);
-
       auto *internal_query =
           reinterpret_cast<const zvec::MultiQuery *>(query);
 
-      auto result = (*coll_ptr)->query(*internal_query);
+      auto result = collection->instance->query(*internal_query);
       zvec_error_code_t error_code = handle_expected_result(result);
 
       if (error_code == ZVEC_OK) {
@@ -7545,10 +7497,6 @@ zvec_error_code_t zvec_collection_fetch(zvec_collection_t *collection,
 
   ZVEC_TRY_RETURN_ERROR(
       "Exception in zvec_collection_fetch",
-      auto coll_ptr =
-          reinterpret_cast<const std::shared_ptr<zvec::Collection> *>(
-              collection);
-
       // Convert C array to C++ vector
       std::vector<std::string> pk_vector; pk_vector.reserve(pk_count);
       for (size_t i = 0; i < pk_count; ++i) {
@@ -7577,7 +7525,8 @@ zvec_error_code_t zvec_collection_fetch(zvec_collection_t *collection,
       }
 
       // Call C++ fetch method
-      auto result = (*coll_ptr)->fetch(pk_vector, cpp_output_fields, include_vector);
+      auto result = collection->instance->fetch(pk_vector, cpp_output_fields,
+                                                include_vector);
       if (!result.has_value()) {
         set_last_error("Failed to fetch documents: " +
                         result.error().message());
@@ -7585,7 +7534,7 @@ zvec_error_code_t zvec_collection_fetch(zvec_collection_t *collection,
       }
 
       auto doc_map = result.value();
-      auto schema_result = (*coll_ptr)->schema();
+      auto schema_result = collection->instance->schema();
       if (schema_result.has_value()) {
         normalize_nullable_fields_for_fetch(schema_result.value(), doc_map);
       } 
@@ -7661,16 +7610,13 @@ zvec_error_code_t zvec_collection_create_iterator(
       "Exception in zvec_collection_create_iterator",
       // CreateIterator is non-const: on writable collections it seals the
       // writing segment into the snapshot.
-      auto coll_ptr =
-          reinterpret_cast<std::shared_ptr<zvec::Collection> *>(collection);
-
       zvec::IteratorOptions iter_options;
       if (options) {
         iter_options =
             *reinterpret_cast<const zvec::IteratorOptions *>(options);
       }
 
-      auto result = (*coll_ptr)->create_iterator(iter_options);
+      auto result = collection->instance->create_iterator(iter_options);
       if (!result.has_value()) {
         zvec_error_code_t code = status_to_error_code(result.error());
         SET_LAST_ERROR(code, "Failed to create iterator: " +
