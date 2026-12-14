@@ -18,6 +18,10 @@
     _ZTSN4zvec*;
     _ZTTN4zvec*;
     _ZGVN4zvec*;
+    /* Inline functions share their local statics with the C++ client.
+       Export their initialization guards alongside the objects. */
+    _ZGVZN4zvec*;
+    _ZGVZNK4zvec*;
   local:
     *;
 };

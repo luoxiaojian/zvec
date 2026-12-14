@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include <chrono>
+#include <future>
 #include <iostream>
 #include <memory>
 #include <vector>
@@ -113,6 +115,50 @@ TEST(MultiThreadListTest, FullQueueQuit) {
 
   mt_queue.done();
   producer_pool.wait_finish();
+}
+
+TEST(MultiThreadListTest, CancelBlockedProducer) {
+  MultiThreadList<int> queue(1);
+  std::atomic<bool> stop{false};
+  ASSERT_TRUE(queue.produce(1, &stop));
+  const int next = 2;
+  auto producer = std::async(std::launch::async,
+                             [&]() { return queue.produce(next, &stop); });
+  EXPECT_EQ(producer.wait_for(std::chrono::milliseconds(20)),
+            std::future_status::timeout);
+  stop.store(true);
+  if (producer.wait_for(std::chrono::seconds(2)) != std::future_status::ready) {
+    queue.done();
+    FAIL() << "Producer did not notice cancellation on a full queue";
+  }
+  EXPECT_FALSE(producer.get());
+
+  int value = 0;
+  ASSERT_FALSE(queue.consume(&value, &stop));
+  ASSERT_TRUE(queue.consume(&value));
+  EXPECT_EQ(value, 1);
+}
+
+TEST(MultiThreadListTest, CancelBlockedConsumer) {
+  MultiThreadList<int> queue(1);
+  std::atomic<bool> stop{false};
+  int value = 0;
+  auto consumer = std::async(std::launch::async,
+                             [&]() { return queue.consume(&value, &stop); });
+  EXPECT_EQ(consumer.wait_for(std::chrono::milliseconds(20)),
+            std::future_status::timeout);
+  stop.store(true);
+  if (consumer.wait_for(std::chrono::seconds(2)) != std::future_status::ready) {
+    queue.done();
+    FAIL() << "Consumer did not notice cancellation on an empty queue";
+  }
+  EXPECT_FALSE(consumer.get());
+
+  ASSERT_FALSE(queue.produce(1, &stop));
+  stop.store(false);
+  ASSERT_TRUE(queue.produce(2, &stop));
+  ASSERT_TRUE(queue.consume(&value, &stop));
+  EXPECT_EQ(value, 2);
 }
 
 TEST(MultiThreadListTest, ConsumeStopResume) {

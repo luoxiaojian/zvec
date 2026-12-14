@@ -17,6 +17,8 @@
 #include <functional>
 #include <memory>
 #include <roaring.hh>
+#include <ailego/parallel/scoped_stop_flag.h>
+#include <ailego/pattern/defer.h>
 #include <arrow/compute/api_vector.h>
 #include <arrow/type_fwd.h>
 #include <zvec/ailego/logger/logger.h>
@@ -80,6 +82,20 @@ Status SegmentHelper::Execute(SegmentTask::Ptr &task) {
   return s;
 }
 
+void SegmentHelper::DiscardUnpublishedIndex(VectorColumnIndexer::Ptr &indexer) {
+  const auto path = indexer->index_file_path();
+  // close() can try to flush. Even if that fails we still own this file.
+  auto status = indexer->close();
+  indexer.reset();
+  if (!status.ok()) {
+    LOG_WARN("Failed to close unpublished index %s: %s", path.c_str(),
+             status.c_str());
+  }
+  if (!FileHelper::RemoveFile(path)) {
+    LOG_WARN("Failed to remove unpublished index %s", path.c_str());
+  }
+}
+
 class RowIdFilter : public IndexFilter {
  public:
   // Copies the bitmap so callers can keep using it (e.g. share with FTS
@@ -110,13 +126,14 @@ Status SegmentHelper::ExecuteCompactTask(CompactTask &task) {
   auto columns = schema->forward_field_names();
 
   // make segment path
-  auto output_segment_path =
+  auto tmp_path =
       FileHelper::MakeTempSegmentPath(collection_path, output_segment_id);
-  if (!FileHelper::CreateDirectory(output_segment_path)) {
-    LOG_ERROR("Create directory failed: %s", output_segment_path.c_str());
-    return Status::InternalError("Create directory failed: %s",
-                                 output_segment_path.c_str());
+  if (!FileHelper::CreateDirectory(tmp_path)) {
+    LOG_ERROR("Create directory failed: %s", tmp_path.c_str());
+    return Status::InternalError("Create directory failed: ", tmp_path);
   }
+  task.output_path_ = std::move(tmp_path);
+  const auto &output_segment_path = task.output_path_;
 
   std::function<BlockID()> block_id_generator =
       [block_id = BlockID{0}]() mutable { return block_id++; };
@@ -152,6 +169,7 @@ Status SegmentHelper::ExecuteCompactTask(CompactTask &task) {
 
   LOG_INFO("Compacted vector index");
 
+  if (ailego::ScopedStopFlag::stop_requested()) return Status::Cancelled();
   s = ReduceFts(schema, input_segments, output_segment_path,
                 delete_row_id_bitmap, block_id_generator, &block_metas);
   CHECK_RETURN_STATUS(s);
@@ -233,6 +251,7 @@ Status SegmentHelper::ReduceScalar(
     }
 
     while (true) {
+      if (ailego::ScopedStopFlag::stop_requested()) return Status::Cancelled();
       auto batch = reader->Next();
       if (!batch.ok()) {
         return Status::InternalError("reader next failed: ",
@@ -283,6 +302,7 @@ Status SegmentHelper::ReduceScalar(
     return Status::OK();
   }
 
+  if (ailego::ScopedStopFlag::stop_requested()) return Status::Cancelled();
   // flush forward
   auto as = forward_writer->finalize();
   if (!as.ok()) {
@@ -706,6 +726,9 @@ Status SegmentHelper::ReduceVectorIndex(
       // HNSW_RABITQ training relies on the raw provider held by the flat
       // indexer, so its Close() is deferred until after the quantize indexer
       // is written.
+      AILEGO_DEFER([&] {
+        if (vector_indexer) vector_indexer->close();
+      });
       core::IndexProvider::Pointer raw_vector_provider;
       if (vector_index_params->type() == IndexType::HNSW_RABITQ) {
         raw_vector_provider = vector_indexer->create_index_provider();
@@ -747,6 +770,7 @@ Status SegmentHelper::ReduceVectorIndex(
 
       if (vector_indexer != nullptr) {
         s = vector_indexer->close();
+        vector_indexer.reset();
         CHECK_RETURN_STATUS(s);
       }
 
@@ -810,6 +834,7 @@ Status SegmentHelper::MergeWithOptionalReuse(
     std::vector<VectorColumnIndexer::Ptr> source_indexers,
     const IndexFilter::Ptr &filter, int concurrency,
     VectorColumnIndexer::Ptr *merged_indexer) {
+  if (ailego::ScopedStopFlag::stop_requested()) return Status::Cancelled();
   vector_column_params::MergeOptions merge_options;
   if (concurrency == 0) {
     merge_options.pool = GlobalResource::Instance().optimize_thread_pool();
@@ -837,8 +862,6 @@ Status SegmentHelper::MergeWithOptionalReuse(
       CHECK_RETURN_STATUS(s);
 
       source_indexers.erase(source_indexers.begin());
-      s = vector_indexer->merge(source_indexers, filter, merge_options);
-      CHECK_RETURN_STATUS(s);
       reused_base_index = true;
     } else {
       LOG_WARN("Failed to copy %s to %s; falling back to full rebuild",
@@ -850,17 +873,22 @@ Status SegmentHelper::MergeWithOptionalReuse(
   if (!reused_base_index) {
     s = vector_indexer->open(vector_column_params::ReadOptions{true, true});
     CHECK_RETURN_STATUS(s);
-
-    s = vector_indexer->merge(source_indexers, filter, merge_options);
-    CHECK_RETURN_STATUS(s);
   }
 
+  // Drop mapped storage and cached contexts before removing the temp segment.
+  AILEGO_DEFER([&] {
+    if (vector_indexer) vector_indexer->close();
+  });
+  s = vector_indexer->merge(source_indexers, filter, merge_options);
+  CHECK_RETURN_STATUS(s);
+  if (ailego::ScopedStopFlag::stop_requested()) return Status::Cancelled();
   s = vector_indexer->flush();
   CHECK_RETURN_STATUS(s);
   if (merged_indexer != nullptr) {
-    *merged_indexer = vector_indexer;
+    *merged_indexer = std::move(vector_indexer);
   } else {
     s = vector_indexer->close();
+    vector_indexer.reset();
     CHECK_RETURN_STATUS(s);
   }
   return Status::OK();

@@ -21,11 +21,13 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iostream>
 #include <memory>
 #include <mutex>
 #include <numeric>
 #include <random>
+#include <set>
 #include <string>
 #include <system_error>
 #include <thread>
@@ -51,6 +53,7 @@
 #include "db/collection_query_internal.h"
 #include "db/common/constants.h"
 #include "db/common/file_helper.h"
+#include "db/common/global_resource.h"
 #include "db/index/common/id_map.h"
 #include "db/index/common/type_helper.h"
 #include "db/index/common/version_manager.h"
@@ -3250,6 +3253,118 @@ TEST_F(CollectionTest, Feature_Optimize_General) {
     func(enable_mmap, 0);
     func(enable_mmap, 4);
   }
+}
+
+TEST_F(CollectionTest, Feature_Optimize_CancelQueuedBuild) {
+  namespace fs = std::filesystem;
+  using namespace std::chrono_literals;
+  CollectionSchema schema("cancel");
+  ASSERT_TRUE(schema
+                  .add_field(std::make_shared<FieldSchema>(
+                      "dataTime", DataType::INT32, false,
+                      std::make_shared<InvertIndexParams>()))
+                  .ok());
+  auto hnsw = std::make_shared<HnswIndexParams>(MetricType::COSINE, 16, 200,
+                                                QuantizeType::INT8);
+  ASSERT_TRUE(schema
+                  .add_field(std::make_shared<FieldSchema>(
+                      "vec", DataType::VECTOR_FP32, 62, false, hnsw))
+                  .ok());
+  ASSERT_NO_FATAL_FAILURE(create(schema));
+  EXPECT_FALSE(collection_->cancel_optimize());
+
+  auto outputs = [] {
+    std::set<fs::path> paths;
+    for (const auto &dir : fs::directory_iterator(col_path)) {
+      if (dir.path().extension() == ".tmp") paths.insert(dir.path());
+      if (!dir.is_directory()) continue;
+      for (const auto &entry : fs::directory_iterator(dir.path())) {
+        if (entry.path().extension() == ".proxima") paths.insert(entry.path());
+      }
+    }
+    return paths;
+  };
+  std::vector<std::string> ids;
+  std::vector<Doc> docs;
+  auto check_data = [&] {
+    ASSERT_EQ(collection_->stats().value().doc_count, ids.size());
+    auto result = collection_->fetch(ids);
+    ASSERT_TRUE(result.has_value()) << result.error().message();
+    for (const auto &doc : docs) {
+      ASSERT_NE(result->at(doc.pk()), nullptr);
+      ASSERT_EQ(*result->at(doc.pk()), doc);
+    }
+    SearchQuery query;
+    query.topk_ = 5;
+    query.filter_ = "dataTime >= 10";
+    query.target_.field_name_ = "vec";
+    const auto &vec = docs.back().get_ref<std::vector<float>>("vec");
+    query.target_.set_vector(
+        std::string(reinterpret_cast<const char *>(vec.data()),
+                    vec.size() * sizeof(float)));
+    auto hits = collection_->query(query);
+    ASSERT_TRUE(hits.has_value()) << hits.error().message();
+    ASSERT_EQ(hits->size(), 5u);
+    for (const auto &hit : *hits)
+      EXPECT_GE(hit->get_ref<int32_t>("dataTime"), 10);
+  };
+
+  // First cancel a single-segment rebuild, then a compaction large enough
+  // to fill the bounded vector queue while all consumers are waiting.
+  auto *pool = GlobalResource::Instance().optimize_thread_pool();
+  std::mt19937 rng(998);
+  std::uniform_real_distribution<float> uniform(-1.0f, 1.0f);
+  for (int batch_size : {64, 1024}) {
+    SCOPED_TRACE(batch_size);
+    std::vector<Doc> batch;
+    for (int i = 0; i < batch_size; ++i) {
+      auto doc = make_doc(std::to_string(ids.size()), ids.size(), "dataTime");
+      std::vector<float> vec(62);
+      for (float &v : vec) v = uniform(rng);
+      doc.set("vec", std::move(vec));
+      ids.push_back(doc.pk());
+      batch.push_back(std::move(doc));
+    }
+    docs.insert(docs.end(), batch.begin(), batch.end());
+    ASSERT_NO_FATAL_FAILURE(
+        expect_write(collection_->insert(batch), batch.size()));
+    // Seal the input before taking a snapshot of published files.
+    ASSERT_TRUE(collection_->create_iterator().has_value());
+    const auto before = outputs();
+    std::promise<void> release;
+    auto gate = release.get_future().share();
+    for (size_t i = 0; i < pool->count(); ++i) {
+      pool->execute([gate] { gate.wait_for(30s); });
+    }
+    auto job =
+        std::async(std::launch::async, [&] { return collection_->optimize(); });
+    const auto deadline = std::chrono::steady_clock::now() + 10s;
+    while (pool->active_count() != pool->count() || !pool->pending_count()) {
+      if (std::chrono::steady_clock::now() >= deadline ||
+          job.wait_for(1ms) == std::future_status::ready)
+        break;
+    }
+    EXPECT_GT(pool->pending_count(), 0u);
+    EXPECT_TRUE(collection_->cancel_optimize());
+    auto status = job.wait_for(5s);
+    EXPECT_EQ(pool->pending_count(), 0u);
+    release.set_value();
+    pool->wait_finish();
+    ASSERT_EQ(status, std::future_status::ready);
+    ASSERT_EQ(job.get().code(), StatusCode::CANCELLED);
+    EXPECT_FALSE(collection_->cancel_optimize());
+    EXPECT_EQ(outputs(), before);
+    EXPECT_EQ(collection_->stats().value().index_completeness.at("vec"), 0.0f);
+    ASSERT_NO_FATAL_FAILURE(check_data());
+    if (batch_size == 64) {
+      ASSERT_NO_FATAL_FAILURE(reopen());
+      ASSERT_NO_FATAL_FAILURE(check_data());
+    }
+  }
+  ASSERT_TRUE(collection_->optimize(OptimizeOptions{1}).ok());
+  ASSERT_NO_FATAL_FAILURE(reopen());
+  EXPECT_EQ(collection_->stats().value().index_completeness.at("vec"), 1.0f);
+  ASSERT_NO_FATAL_FAILURE(check_data());
 }
 
 TEST_F(CollectionTest, Feature_Optimize_Concurrent_ReadWrite_NonBlocking) {

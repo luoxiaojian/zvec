@@ -146,6 +146,16 @@ class ZVEC_API Collection {
   //! introspection and testing; not part of the stable public API.
   virtual Result<std::string> debug_get_hnsw_storage_mode(
       const std::string &column_name) const = 0;
+
+  // Request cancellation of this collection's running optimize before it
+  // starts publishing. Returns false when idle, already cancelled, or past
+  // that point. The caller must keep the collection alive. The request is
+  // nonblocking. Wait for optimize() to return CANCELLED (or a build error)
+  // before retrying. Completed seals are retained. Synchronous I/O and
+  // specialized builders can delay cancellation until the next checkpoint.
+  virtual bool cancel_optimize() noexcept {
+    return false;
+  }
 };
 
 }  // namespace zvec

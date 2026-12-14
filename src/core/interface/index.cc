@@ -19,6 +19,7 @@
 #include <map>
 #include <new>
 #include <thread>
+#include <ailego/parallel/scoped_stop_flag.h>
 #include <ailego/pattern/defer.h>
 #include <magic_enum/magic_enum.hpp>
 #include <turbo/quantizer/quantizer.h>
@@ -1778,6 +1779,8 @@ int Index::merge(const std::vector<Index::Pointer> &indexes,
       return core::IndexError_Unsupported;
     }
   }
+  if (ailego::ScopedStopFlag::stop_requested())
+    return core::IndexError_Canceled;
   // ivf need builder
   auto reducer =
       core::IndexFactory::CreateStreamerReducer("MixedStreamerReducer");
@@ -1804,6 +1807,10 @@ int Index::merge(const std::vector<Index::Pointer> &indexes,
     effective_write_concurrency =
         static_cast<uint32_t>(local_thread_pool->count());
   }
+
+  // Only streaming merges join all readers here. Builder-backed merges can
+  // retain their input until a later dump and must not borrow this flag.
+  if (!builder_) reducer->set_stop_flag(ailego::ScopedStopFlag::current());
 
   const bool allow_deferred_dump = allow_deferred_dump_reads();
   const bool is_buffer_pool_storage =
@@ -1925,6 +1932,7 @@ int Index::merge(const std::vector<Index::Pointer> &indexes,
     }
   }
   if (const int ret = reducer->reduce(filter); ret != 0) {
+    if (ret == core::IndexError_Canceled) return ret;
     LOG_ERROR("Failed to reduce, ret=%d: %s", ret, core::IndexError::What(ret));
     return ret;
   }

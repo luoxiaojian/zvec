@@ -16,8 +16,8 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <deque>
 #include <mutex>
-#include <queue>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -86,6 +86,11 @@ class ZVEC_AILEGO_API ThreadPool {
       std::unique_lock<std::mutex> lock(mutex_);
       cond_.wait(lock, [this]() { return this->is_finished(); });
     }
+
+    //! Call after the last submission. On cancellation, discard queued
+    //! asynchronous tasks in this group and join any running tasks. Synchronous
+    //! execute_and_wait calls always run. The flag must outlive the wait.
+    ZVEC_AILEGO_API void wait_finish(const std::atomic<bool> *stop_flag);
 
     //! Check if the group is finished
     bool is_finished() const {
@@ -346,7 +351,7 @@ class ZVEC_AILEGO_API ThreadPool {
   void enqueue(T &&handle, TaskControl *ctrl) {
     if (handle) {
       std::lock_guard<std::mutex> lock(queue_mutex_);
-      queue_.emplace(std::forward<T>(handle), ctrl);
+      queue_.emplace_back(std::forward<T>(handle), ctrl);
       ++pending_count_;
     }
   }
@@ -357,7 +362,7 @@ class ZVEC_AILEGO_API ThreadPool {
     if (handle) {
       std::lock_guard<std::mutex> lock(queue_mutex_);
       auto *enqueued_group = group.get();
-      queue_.emplace(std::forward<T>(handle), std::move(group), ctrl);
+      queue_.emplace_back(std::forward<T>(handle), std::move(group), ctrl);
       ++pending_count_;
       enqueued_group->mark_task_enqueued();
     }
@@ -368,7 +373,7 @@ class ZVEC_AILEGO_API ThreadPool {
   void enqueue_and_wake(T &&handle, TaskControl *ctrl) {
     if (handle) {
       std::lock_guard<std::mutex> lock(queue_mutex_);
-      queue_.emplace(std::forward<T>(handle), ctrl);
+      queue_.emplace_back(std::forward<T>(handle), ctrl);
       ++pending_count_;
       work_cond_.notify_one();
     }
@@ -383,7 +388,7 @@ class ZVEC_AILEGO_API ThreadPool {
       auto *enqueued_group = group.get();
       // Queue allocation may throw. Publish counters only after insertion;
       // workers cannot pop the task while queue_mutex_ is held.
-      queue_.emplace(std::forward<T>(handle), std::move(group), ctrl);
+      queue_.emplace_back(std::forward<T>(handle), std::move(group), ctrl);
       ++pending_count_;
       enqueued_group->mark_task_enqueued();
       work_cond_.notify_one();
@@ -398,7 +403,7 @@ class ZVEC_AILEGO_API ThreadPool {
 
  private:
   //! Members
-  std::queue<Task> queue_{};
+  std::deque<Task> queue_{};
   std::atomic_bool stopping_{false};
   std::atomic_uint worker_count_{0};
   std::atomic_uint active_count_{0};

@@ -85,7 +85,9 @@ struct CompactTask {
   bool forward_use_parquet_;
   int concurrency_;
 
-  // output
+  // The directory is owned by this task until publication, including
+  // after the temporary directory has been renamed.
+  std::string output_path_;
   SegmentMeta::Ptr output_segment_meta_;
 };
 
@@ -252,6 +254,9 @@ class SegmentTask {
 class SegmentHelper {
  public:
   static Status Execute(SegmentTask::Ptr &task);
+
+  // Only for new index blocks that have never been published.
+  static void DiscardUnpublishedIndex(VectorColumnIndexer::Ptr &indexer);
 
  private:
   static Status ExecuteCompactTask(CompactTask &task);

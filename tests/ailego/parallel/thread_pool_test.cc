@@ -14,11 +14,13 @@
 
 #include <algorithm>
 #include <chrono>
+#include <future>
 #include <iostream>
 #include <limits>
 #include <memory>
 #include <thread>
 #include <type_traits>
+#include <ailego/parallel/scoped_stop_flag.h>
 #include <gtest/gtest.h>
 #include <zvec/ailego/parallel/thread_pool.h>
 
@@ -245,4 +247,105 @@ TEST(ThreadPool, TaskGroup2) {
     EXPECT_EQ(10, count);
   }
   pool.wait_finish();
+}
+
+TEST(ThreadPool, StopFlagIsScopedToTheSubmittingThread) {
+  ThreadPool pool(1, false);
+  std::atomic_bool outer{false}, inner{true};
+  EXPECT_EQ(nullptr, ScopedStopFlag::current());
+  {
+    ScopedStopFlag first(outer);
+    {
+      ScopedStopFlag second(inner);
+      EXPECT_TRUE(ScopedStopFlag::stop_requested());
+      pool.execute([] { EXPECT_EQ(nullptr, ScopedStopFlag::current()); });
+      pool.wait_finish();
+    }
+    EXPECT_EQ(&outer, ScopedStopFlag::current());
+    EXPECT_FALSE(ScopedStopFlag::stop_requested());
+  }
+  EXPECT_EQ(nullptr, ScopedStopFlag::current());
+}
+
+TEST(ThreadPool, CancelQueuedGroupBehindBusyWorker) {
+  ThreadPool pool(1, false);
+  auto group = pool.make_group();
+  auto other = pool.make_group();
+  std::promise<void> started, release;
+  auto gate = release.get_future();
+  pool.execute([&]() {
+    started.set_value();
+    gate.wait();
+  });
+  started.get_future().wait();
+
+  std::atomic_uint invoked{0};
+  std::vector<int> order;
+  auto payload = std::make_shared<int>(1);
+  std::weak_ptr<int> weak = payload;
+  for (int i = 0; i < 150; ++i) {
+    group->execute([&, payload]() { invoked += *payload; });
+    if (i % 50 == 0) other->execute([&, i]() { order.push_back(i); });
+  }
+  payload.reset();
+
+  std::atomic_bool stop{false};
+  auto waiter =
+      std::async(std::launch::async, [&]() { group->wait_finish(&stop); });
+  EXPECT_EQ(std::future_status::timeout,
+            waiter.wait_for(std::chrono::milliseconds(10)));
+  stop.store(true);
+  EXPECT_EQ(std::future_status::ready,
+            waiter.wait_for(std::chrono::seconds(2)));
+  EXPECT_TRUE(weak.expired());
+  EXPECT_TRUE(group->is_finished());
+  EXPECT_EQ(3u, other->pending_count());
+  EXPECT_EQ(3u, pool.pending_count());
+  EXPECT_EQ(1u, pool.active_count());
+
+  release.set_value();
+  waiter.get();
+  pool.wait_finish();
+  EXPECT_EQ(0u, invoked.load());
+  EXPECT_EQ((std::vector<int>{0, 50, 100}), order);
+  EXPECT_TRUE(other->is_finished());
+
+  // Cancellation is scoped to this wait. The pool and group remain usable.
+  group->execute([&]() { ++invoked; });
+  group->wait_finish(nullptr);
+  EXPECT_EQ(1u, invoked.load());
+}
+
+TEST(ThreadPool, CancellationJoinsRunningTasks) {
+  ThreadPool pool(1, false);
+  auto group = pool.make_group();
+  std::promise<void> started, release, discarded;
+  auto gate = release.get_future();
+  group->execute([&]() {
+    started.set_value();
+    gate.wait();
+  });
+  started.get_future().wait();
+
+  // A discarded closure may release an object whose destructor uses the pool.
+  std::atomic_uint invoked{0};
+  auto owner = std::shared_ptr<void>(nullptr, [&](void *) {
+    pool.execute([&]() { ++invoked; });
+    discarded.set_value();
+  });
+  group->execute([owner]() { ADD_FAILURE() << "queued task ran"; });
+  owner.reset();
+  std::atomic_bool stop{true};
+  auto waiter =
+      std::async(std::launch::async, [&]() { group->wait_finish(&stop); });
+  EXPECT_EQ(std::future_status::ready,
+            discarded.get_future().wait_for(std::chrono::seconds(2)));
+  EXPECT_EQ(std::future_status::timeout,
+            waiter.wait_for(std::chrono::milliseconds(10)));
+  EXPECT_EQ(1u, group->active_count());
+  release.set_value();
+  waiter.get();
+  pool.wait_finish();
+  EXPECT_TRUE(group->is_finished());
+  EXPECT_EQ(1u, invoked.load());
 }

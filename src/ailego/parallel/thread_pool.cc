@@ -13,6 +13,8 @@
 // limitations under the License.
 
 #include <algorithm>
+#include <array>
+#include <chrono>
 #include <zvec/ailego/logger/logger.h>
 #include <zvec/ailego/parallel/thread_pool.h>
 
@@ -129,6 +131,54 @@ void ThreadPool::unbind() {
   UnbindThreads(pool_);
 }
 
+void ThreadPool::TaskGroup::wait_finish(const std::atomic<bool> *stop_flag) {
+  if (!stop_flag || !pending_count()) return wait_finish();
+
+  // A signal handler can set the flag but cannot notify a condition variable.
+  // Poll only while there is queued work that we could still withdraw.
+  {
+    std::unique_lock<std::mutex> lock(mutex_);
+    while (pending_count() && !stop_flag->load(std::memory_order_relaxed)) {
+      cond_.wait_for(lock, std::chrono::milliseconds(5));
+    }
+    if (is_finished()) return;
+  }
+
+  // Never take queue_mutex_ under the group lock: picking() takes them in
+  // the opposite order. Release captures outside both locks, before reporting
+  // completion. Use bounded batches so cancellation needs no heap allocations.
+  while (pending_count() && stop_flag->load(std::memory_order_relaxed)) {
+    std::array<ClosureHandler, 64> discarded;
+    size_t count = 0;
+    {
+      std::lock_guard<std::mutex> lock(pool_->queue_mutex_);
+      auto &queue = pool_->queue_;
+      for (auto &task : queue) {
+        if (task.group.get() != this || task.control) continue;
+        discarded[count++] = std::move(task.handle);
+        if (count == discarded.size()) break;
+      }
+      if (!count) break;
+      auto end = std::remove_if(queue.begin(), queue.end(),
+                                [](const Task &task) { return !task.handle; });
+      queue.erase(end, queue.end());
+    }
+    discarded.fill(nullptr);
+    {
+      std::lock_guard<std::mutex> lock(pool_->wait_mutex_);
+      pool_->pending_count_ -= count;
+      if (pool_->is_finished()) pool_->finished_cond_.notify_all();
+    }
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      pending_count_ -= count;
+      if (is_finished()) cond_.notify_all();
+    }
+    if (count < discarded.size()) break;
+  }
+  wait_finish();
+}
+
 void ThreadPool::worker() {
   // Counter of workers
   ++worker_count_;
@@ -166,8 +216,8 @@ void ThreadPool::worker() {
 
 bool ThreadPool::picking(ThreadPool::Task *task) {
   std::unique_lock<std::mutex> latch(queue_mutex_);
-  work_cond_.wait(latch,
-                  [this]() { return (pending_count_ > 0 || stopping_); });
+  // Withdrawn tasks still count as pending until their captures are released.
+  work_cond_.wait(latch, [this]() { return !queue_.empty() || stopping_; });
   if (stopping_) {
     return false;
   }
@@ -177,7 +227,7 @@ bool ThreadPool::picking(ThreadPool::Task *task) {
   task->control = head.control;
   task->group = std::move(head.group);
   task->handle = std::move(head.handle);
-  queue_.pop();
+  queue_.pop_front();
 
   // Update group control
   if (task->group) {

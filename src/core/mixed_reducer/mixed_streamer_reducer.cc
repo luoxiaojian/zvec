@@ -297,10 +297,10 @@ int MixedStreamerReducer::reduce(const IndexFilter &filter) {
     return 0;
   }
 
-  std::vector<int> add_results(num_of_add_threads_, -1);
+  std::vector<int> add_results(num_of_add_threads_, 0);
   auto add_group = thread_pool_->make_group();
 
-  std::vector<int> read_results(streamers_.size(), -1);
+  int read_result = 0;
   // TODO: use id instead of key
   // When merging into a non-empty target (e.g. reusing one input as base),
   // append new docs after the existing ones instead of overwriting from 0.
@@ -316,60 +316,60 @@ int MixedStreamerReducer::reduce(const IndexFilter &filter) {
     }
   }
 
-  if (is_sparse_) {
-    for (size_t i = 0; i < num_of_add_threads_; i++) {
-      add_group->submit(ailego::Closure::New(
-          this, &MixedStreamerReducer::add_sparse_vec, &add_results[i]));
-    }
-
-    for (size_t i = 0; i < streamers_.size(); i++) {
-      // due to filter, producing can't be parallel
-      read_results[i] = read_sparse_vec(i, filter, id_offset, &next_id);
-      id_offset += streamers_[i]->create_sparse_provider()->count();
-    }
-
-    sparse_mt_list_.done();
-  } else {
-    for (size_t i = 0; i < num_of_add_threads_; i++) {
-      add_group->submit(ailego::Closure::New(
-          this, &MixedStreamerReducer::add_vec, &add_results[i]));
-      // add_vec(&add_results[i]);
-    }
-
-    for (size_t i = 0; i < streamers_.size(); i++) {
-      auto provider = streamers_[i]->create_provider();
-      if (!provider) {
-        LOG_ERROR("Failed to create source provider, index=%zu", i);
-        read_results[i] = IndexError_Runtime;
-        break;
+  {
+    // A submitted consumer borrows this reducer and its result slot. Join it
+    // even if a later submission or the producer throws.
+    auto done = [this] {
+      if (is_sparse_) {
+        sparse_mt_list_.done();
+      } else {
+        mt_list_.done();
       }
-      read_results[i] = read_vec(i, provider, filter, id_offset, &next_id);
-      if (read_results[i] != 0) {
-        break;
-      }
-      id_offset += provider->count();
+    };
+    AILEGO_DEFER([&] {
+      done();
+      add_group->wait_finish(stop_flag_);
+    });
+    for (size_t i = 0; i < num_of_add_threads_; ++i) {
+      add_group->submit(ailego::Closure::New([this, &add_results, i, done] {
+        // Always release a blocked producer, including on allocation failure.
+        AILEGO_DEFER([&] { done(); });
+        try {
+          if (is_sparse_) {
+            add_sparse_vec(&add_results[i]);
+          } else {
+            add_vec(&add_results[i]);
+          }
+        } catch (const std::bad_alloc &) {
+          add_results[i] = IndexError_NoMemory;
+        }
+      }));
     }
-
-    mt_list_.done();
+    for (size_t i = 0; i < streamers_.size(); ++i) {
+      if (is_sparse_) {
+        read_result = read_sparse_vec(i, filter, id_offset, &next_id);
+        if (read_result != 0) break;
+        id_offset += streamers_[i]->create_sparse_provider()->count();
+      } else {
+        auto provider = streamers_[i]->create_provider();
+        if (!provider) {
+          LOG_ERROR("Failed to create source provider, index=%zu", i);
+          read_result = IndexError_Runtime;
+          break;
+        }
+        read_result = read_vec(i, provider, filter, id_offset, &next_id);
+        if (read_result != 0) break;
+        id_offset += provider->count();
+      }
+    }
   }
-  add_group->wait_finish();
 
-  auto check_results = [](const std::vector<int> &results) -> bool {
-    return std::all_of(std::begin(results), std::end(results),
-                       [](int item) { return item == 0; });
-  };
-
-  const auto read_error = std::find_if(read_results.begin(), read_results.end(),
-                                       [](int item) { return item != 0; });
-  if (read_error != read_results.end()) {
-    LOG_ERROR("Get vector from entities failed");
-    return *read_error;
+  // Preserve genuine source/consumer errors even if cancellation raced them.
+  for (int result : add_results) {
+    if (result != 0) return result;
   }
-
-  if (!check_results(add_results)) {
-    LOG_ERROR("add vector failed");
-    return IndexError_Runtime;
-  }
+  if (read_result != 0) return read_result;
+  if (cancelled()) return IndexError_Canceled;
 
   stats_.set_reduced_costtime(timer.seconds());
   state_ = STATE_REDUCE;
@@ -464,10 +464,7 @@ int MixedStreamerReducer::read_vec(size_t source_streamer_index,
     if (iterator->status() != 0) {
       return iterator->status();
     }
-    if (stop_flag_ != nullptr && stop_flag_->load(std::memory_order_relaxed)) {
-      LOG_DEBUG("read_vec cancelled.");
-      return 0;
-    }
+    if (cancelled()) return IndexError_Canceled;
     const uint64_t key = iterator->key();
     if (iterator->status() != 0) {
       return iterator->status();
@@ -529,7 +526,9 @@ int MixedStreamerReducer::read_vec(size_t source_streamer_index,
 
     // TODO: use id instead of key
     if (!mt_list_.produce(
-            VectorItem((*next_id)++, std::move(bytes), needs_convert))) {
+            VectorItem((*next_id)++, std::move(bytes), needs_convert),
+            stop_flag_)) {
+      if (cancelled()) return IndexError_Canceled;
       LOG_ERROR("Produce vector to queue failed. key[%lu]",
                 (size_t)iterator->key());
       return IndexError_Runtime;
@@ -551,18 +550,8 @@ void MixedStreamerReducer::add_vec(int *result) {
   target_streamer_query_meta.set_extra_meta_size(
       target_streamer_->meta().extra_meta_size());
 
-  AILEGO_DEFER([&]() {
-    // make producer quit
-    mt_list_.done();
-  });
-
   VectorItem vector_item;
-  while (mt_list_.consume(&vector_item)) {
-    if (stop_flag_ != nullptr && stop_flag_->load(std::memory_order_relaxed)) {
-      LOG_DEBUG("add_vec cancelled.");
-      return;
-    }
-
+  while (mt_list_.consume(&vector_item, stop_flag_)) {
     const void *vector = vector_item.vec_.data();
     std::string new_vector;
     IndexQueryMeta add_meta = target_streamer_query_meta;
@@ -620,17 +609,8 @@ void MixedStreamerReducer::add_sparse_vec(int *result) {
   auto need_convert = !is_target_and_source_same_reformer_ &&
                       target_streamer_reformer_ != nullptr;
 
-  AILEGO_DEFER([&]() {
-    // make producer quit
-    sparse_mt_list_.done();
-  });
-
   SparseVectorItem sparse_vector_item;
-  while (sparse_mt_list_.consume(&sparse_vector_item)) {
-    if (stop_flag_ != nullptr && stop_flag_->load(std::memory_order_relaxed)) {
-      LOG_DEBUG("add_sparse_vec cancelled.");
-      return;
-    }
+  while (sparse_mt_list_.consume(&sparse_vector_item, stop_flag_)) {
     auto sparse_count = sparse_vector_item.sparse_indices_.size();
     auto indices = sparse_vector_item.sparse_indices_.data();
     auto values = sparse_vector_item.sparse_values_.data();
@@ -682,10 +662,7 @@ int MixedStreamerReducer::read_sparse_vec(size_t source_streamer_index,
       provider->create_iterator();
 
   while (iterator->is_valid()) {
-    if (stop_flag_ != nullptr && stop_flag_->load(std::memory_order_relaxed)) {
-      LOG_DEBUG("read_sparse_vec cancelled.");
-      return 0;
-    }
+    if (cancelled()) return IndexError_Canceled;
     if (filter(iterator->key() + (uint64_t)id_offset)) {
       (*stats_.mutable_filtered_count())++;
       iterator->next();
@@ -720,9 +697,11 @@ int MixedStreamerReducer::read_sparse_vec(size_t source_streamer_index,
            sparse_indices.size() * sizeof(uint32_t));
 
     // TODO: use id instead of key
-    if (!sparse_mt_list_.produce(SparseVectorItem((*next_id)++,
-                                                  std::move(sparse_indices),
-                                                  std::move(sparse_values)))) {
+    if (!sparse_mt_list_.produce(
+            SparseVectorItem((*next_id)++, std::move(sparse_indices),
+                             std::move(sparse_values)),
+            stop_flag_)) {
+      if (cancelled()) return IndexError_Canceled;
       LOG_ERROR("Produce vector to queue failed. key[%lu]",
                 (size_t)iterator->key());
       return IndexError_Runtime;

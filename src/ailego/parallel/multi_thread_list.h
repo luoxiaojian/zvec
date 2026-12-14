@@ -15,9 +15,11 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <mutex>
+#include <utility>
 
 namespace zvec {
 namespace ailego {
@@ -28,36 +30,22 @@ template <typename T>
 class MultiThreadList {
  public:
   MultiThreadList(size_t size_limit = 1000) : size_limit_(size_limit) {}
-  bool produce(const T &item) {
-    std::unique_lock<std::mutex> lk(lock_);
-    not_full_.wait(
-        lk, [&]() { return (list_.size() < size_limit_) || done_.load(); });
-    if (done_.load()) {
-      return false;
-    }
-    list_.emplace_back(item);
-    not_empty_.notify_one();
-    return true;
+
+  bool produce(const T &item, const std::atomic<bool> *stop_flag = nullptr) {
+    return produce_impl(item, stop_flag);
   }
 
-  bool produce(T &&item) {
-    std::unique_lock<std::mutex> lk(lock_);
-    not_full_.wait(
-        lk, [&]() { return (list_.size() < size_limit_) || done_.load(); });
-    if (done_.load()) {
-      return false;
-    }
-    list_.emplace_back(std::move(item));
-    not_empty_.notify_one();
-    return true;
+  bool produce(T &&item, const std::atomic<bool> *stop_flag = nullptr) {
+    return produce_impl(std::move(item), stop_flag);
   }
 
-  bool consume(T *item) {
+  bool consume(T *item, const std::atomic<bool> *stop_flag = nullptr) {
     std::unique_lock<std::mutex> lk(lock_);
-    not_empty_.wait(lk, [&]() {
+    auto ready = [&]() {
       return !list_.empty() || done_.load() || consume_stopped_.load();
-    });
-    if ((list_.empty() && done_.load()) || consume_stopped_.load()) {
+    };
+    if (!wait(not_empty_, lk, stop_flag, ready) || list_.empty() ||
+        consume_stopped_.load()) {
       return false;
     }
     *item = std::move(list_.front());
@@ -89,6 +77,36 @@ class MultiThreadList {
   }
 
  private:
+  template <typename Ready>
+  static bool wait(std::condition_variable &cv,
+                   std::unique_lock<std::mutex> &lk,
+                   const std::atomic<bool> *stop_flag, Ready ready) {
+    if (!stop_flag) {
+      cv.wait(lk, ready);
+      return true;
+    }
+    // A signal handler can set the flag without notifying the queue.
+    while (!stop_flag->load(std::memory_order_relaxed)) {
+      if (ready()) return true;
+      cv.wait_for(lk, std::chrono::milliseconds(5));
+    }
+    // Pass on a wakeup if this waiter was cancelled as work became available.
+    if (ready()) cv.notify_one();
+    return false;
+  }
+
+  template <typename U>
+  bool produce_impl(U &&item, const std::atomic<bool> *stop_flag) {
+    std::unique_lock<std::mutex> lk(lock_);
+    auto ready = [&]() { return list_.size() < size_limit_ || done_.load(); };
+    if (!wait(not_full_, lk, stop_flag, ready) || done_.load()) {
+      return false;
+    }
+    list_.emplace_back(std::forward<U>(item));
+    not_empty_.notify_one();
+    return true;
+  }
+
   std::deque<T> list_;
   size_t size_limit_{0};
   std::mutex lock_;

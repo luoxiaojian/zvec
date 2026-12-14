@@ -25,6 +25,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <ailego/parallel/multi_thread_list.h>
+#include <ailego/parallel/scoped_stop_flag.h>
 #include <ailego/pattern/defer.h>
 #include <arrow/ipc/reader.h>
 #include <arrow/table.h>
@@ -1763,6 +1764,9 @@ Result<VectorColumnIndexer::Ptr> SegmentImpl::merge_vector_indexer(
     const std::string &index_file_path, const FieldSchema &field,
     const std::vector<VectorColumnIndexer::Ptr> &source_indexers,
     int concurrency) {
+  if (ailego::ScopedStopFlag::stop_requested()) {
+    return tl::make_unexpected(Status::Cancelled());
+  }
   VectorColumnIndexer::Ptr vector_indexer =
       std::make_shared<VectorColumnIndexer>(index_file_path, field);
 
@@ -1770,6 +1774,12 @@ Result<VectorColumnIndexer::Ptr> SegmentImpl::merge_vector_indexer(
 
   auto s = vector_indexer->open(options);
   CHECK_RETURN_STATUS_EXPECTED(s);
+  // The task only takes ownership after this function returns successfully.
+  // Until then, a failed merge must remove its own unpublished file.
+  bool complete = false;
+  AILEGO_DEFER([&] {
+    if (!complete) SegmentHelper::DiscardUnpublishedIndex(vector_indexer);
+  });
   vector_column_params::MergeOptions merge_options;
   if (concurrency == 0) {
     merge_options.pool = GlobalResource::Instance().optimize_thread_pool();
@@ -1781,9 +1791,13 @@ Result<VectorColumnIndexer::Ptr> SegmentImpl::merge_vector_indexer(
   // Keep tombstoned vectors: forward rows are unchanged.
   s = vector_indexer->merge(source_indexers, nullptr, merge_options);
   CHECK_RETURN_STATUS_EXPECTED(s);
+  if (ailego::ScopedStopFlag::stop_requested()) {
+    return tl::make_unexpected(Status::Cancelled());
+  }
   s = vector_indexer->flush();
   CHECK_RETURN_STATUS_EXPECTED(s);
 
+  complete = true;
   return vector_indexer;
 }
 

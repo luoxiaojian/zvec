@@ -27,6 +27,8 @@
 #include <variant>
 #include <vector>
 #include <ailego/io/file_lock.h>
+#include <ailego/parallel/scoped_stop_flag.h>
+#include <ailego/pattern/defer.h>
 #include <arrow/api.h>
 #include <zvec/ailego/io/file.h>
 #include <zvec/ailego/logger/logger.h>
@@ -110,6 +112,10 @@ class CollectionImpl : public Collection {
   Status drop_index(const std::string &column_name) override;
 
   Status optimize(const OptimizeOptions &options) override;
+
+  bool cancel_optimize() noexcept override {
+    return !optimize_stop_.exchange(true, std::memory_order_relaxed);
+  }
 
   Status add_column(const FieldSchema::Ptr &column_schema,
                     const std::string &expression,
@@ -255,8 +261,6 @@ class CollectionImpl : public Collection {
       const std::vector<Segment::Ptr> &segments, int concurrency,
       const IndexFilter::Ptr filter);
 
-  Status execute_compact_task(std::vector<SegmentTask::Ptr> &tasks) const;
-
   std::vector<SegmentTask::Ptr> build_create_vector_index_task(
       const std::vector<Segment::Ptr> &segments, const std::string &column,
       const IndexParams::Ptr &index_params, int concurrency);
@@ -353,8 +357,13 @@ class CollectionImpl : public Collection {
   // acquire maintenance_mtx_ after any of the others.
   mutable std::shared_mutex maintenance_mtx_;
 
+  // Only the maintenance lock owner arms cancellation. Either a request or
+  // publication closes the window with one lock-free exchange.
+  static_assert(std::atomic<bool>::is_always_lock_free);
+  std::atomic<bool> optimize_stop_{true};
+
   std::atomic<SegmentID> segment_id_allocator_;
-  std::atomic<SegmentID> tmp_segment_id_allocator_;
+  std::atomic<SegmentID> tmp_segment_id_allocator_{0};
 
   // writing segment
   Segment::Ptr writing_segment_;
@@ -958,6 +967,8 @@ Status CollectionImpl::optimize(const OptimizeOptions &options) {
 
   // Serialize against other maintenance operations for the whole optimize.
   std::lock_guard maintenance_lock(maintenance_mtx_);
+  optimize_stop_.store(false, std::memory_order_relaxed);
+  AILEGO_DEFER([&] { optimize_stop_.store(true, std::memory_order_relaxed); });
 
   std::vector<Segment::Ptr> persist_segments;
 
@@ -972,6 +983,8 @@ Status CollectionImpl::optimize(const OptimizeOptions &options) {
     CHECK_DESTROY_RETURN_STATUS(destroyed_, false);
     CHECK_CLOSED_RETURN_STATUS(closed_, false);
 
+    if (optimize_stop_.load(std::memory_order_relaxed))
+      return Status::Cancelled();
     if (writing_segment_->has_record()) {
       auto s = switch_to_new_segment_for_writing();
       if (!s.ok()) {
@@ -983,48 +996,77 @@ Status CollectionImpl::optimize(const OptimizeOptions &options) {
         get_all_persist_segments();  // will not return writing segment
   }
 
-  if (persist_segments.size() == 0) {
-    return Status::OK();
+  if (persist_segments.empty()) {
+    return optimize_stop_.exchange(true, std::memory_order_relaxed)
+               ? Status::Cancelled()
+               : Status::OK();
   }
+  if (optimize_stop_.load(std::memory_order_relaxed))
+    return Status::Cancelled();
 
   // Phase 2: lock-free optimize. Readers and writers proceed freely.
   auto delete_store_clone = delete_store_->clone();
   auto tasks =
       build_compact_task(schema_, persist_segments, options.concurrency_,
                          delete_store_clone->make_filter());
-  auto s = execute_compact_task(tasks);
-  CHECK_RETURN_STATUS(s);
+
+  // Compact outputs own a whole directory. A single-segment rebuild owns
+  // only its new vector files alongside the live segment's blocks.
+  bool publishing = false;
+  AILEGO_DEFER([&] {
+    if (publishing) return;
+    for (const auto &task : tasks) {
+      auto &info = task->task_info();
+      if (auto *compact = std::get_if<CompactTask>(&info)) {
+        const auto &path = compact->output_path_;
+        if (!path.empty() && FileHelper::DirectoryExists(path) &&
+            !FileHelper::RemoveDirectory(path)) {
+          LOG_WARN("Failed to discard unpublished segment %s", path.c_str());
+        }
+      } else if (auto *build = std::get_if<CreateVectorIndexTask>(&info)) {
+        for (auto *outputs : {&build->output_vector_indexers_,
+                              &build->output_quant_vector_indexers_}) {
+          for (auto &[column, indexer] : *outputs) {
+            SegmentHelper::DiscardUnpublishedIndex(indexer);
+          }
+        }
+      }
+    }
+  });
+
+  Status s;
+  for (auto &task : tasks) {
+    if (optimize_stop_.load(std::memory_order_relaxed))
+      return Status::Cancelled();
+    ailego::ScopedStopFlag stop_scope(optimize_stop_);
+    s = SegmentHelper::Execute(task);
+    CHECK_RETURN_STATUS(s);
+  }
 
   // End of phase 2 (still lock-free): move built tmp segments to their
   // final paths and open them before the manifest is persisted, so a
   // failure aborts cleanly without a version/disk mismatch.
   std::vector<Segment::Ptr> opened_segments;
-  std::vector<std::string> moved_dirs;
-  auto cleanup_moved_dirs = [&]() {
-    for (auto &dir : moved_dirs) {
-      FileHelper::RemoveDirectory(dir);
-    }
-  };
   for (auto &task : tasks) {
-    auto task_info = task->task_info();
+    if (optimize_stop_.load(std::memory_order_relaxed))
+      return Status::Cancelled();
+    auto &task_info = task->task_info();
     if (!std::holds_alternative<CompactTask>(task_info)) {
       continue;
     }
-    auto compact_task = std::get<CompactTask>(task_info);
+    auto &compact_task = std::get<CompactTask>(task_info);
+    auto &output_dir = compact_task.output_path_;
     if (!compact_task.output_segment_meta_) {
       continue;
     }
 
-    auto tmp_segment_path =
-        FileHelper::MakeTempSegmentPath(path_, compact_task.output_segment_id_);
     auto new_segment_id = allocate_segment_id();
     auto new_segment_path = FileHelper::MakeSegmentPath(path_, new_segment_id);
 
-    if (!FileHelper::MoveDirectory(tmp_segment_path, new_segment_path)) {
-      cleanup_moved_dirs();
+    if (!FileHelper::MoveDirectory(output_dir, new_segment_path)) {
       return Status::InternalError("move segment directory failed");
     }
-    moved_dirs.push_back(new_segment_path);
+    output_dir = std::move(new_segment_path);
     compact_task.output_segment_meta_->set_id(new_segment_id);
 
     auto new_segment =
@@ -1032,9 +1074,6 @@ Status CollectionImpl::optimize(const OptimizeOptions &options) {
                       id_map_, delete_store_, version_manager_,
                       SegmentOptions{true, options_.enable_mmap_});
     if (!new_segment.has_value()) {
-      // best-effort cleanup: these directories are not referenced by any
-      // manifest yet, so remove them rather than leaking them on disk
-      cleanup_moved_dirs();
       return new_segment.error();
     }
     opened_segments.push_back(new_segment.value());
@@ -1077,6 +1116,11 @@ Status CollectionImpl::optimize(const OptimizeOptions &options) {
       }
     }
 
+    // No cancellation may discard files once the new version can see them.
+    if (optimize_stop_.exchange(true, std::memory_order_relaxed)) {
+      return Status::Cancelled();
+    }
+    publishing = true;
     s = version_manager_->apply(new_version);
     CHECK_RETURN_STATUS(s);
 
@@ -1214,19 +1258,6 @@ std::vector<SegmentTask::Ptr> CollectionImpl::build_compact_task(
   }
 
   return tasks;
-}
-
-Status CollectionImpl::execute_compact_task(
-    std::vector<SegmentTask::Ptr> &tasks) const {
-  Status s;
-  for (auto &task : tasks) {
-    s = SegmentHelper::Execute(task);
-    if (!s.ok()) {
-      return s;
-    }
-  }
-
-  return Status::OK();
 }
 
 Status CollectionImpl::validate(const std::string &column,
