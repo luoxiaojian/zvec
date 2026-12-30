@@ -157,6 +157,8 @@ struct CompactTask {
   SegmentID output_segment_id_;
   const IndexFilter::Ptr filter_;
   bool forward_use_parquet_;
+  // No output row is marked deleted in the compaction snapshot.
+  bool output_is_clean_{false};
   int concurrency_;
 
   // output

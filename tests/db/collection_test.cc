@@ -4159,6 +4159,19 @@ TEST_F(CollectionTest, OptimizeRetainsLiveRowsAcrossGapsInDocumentIds) {
   ASSERT_TRUE(collection_->optimize().ok());
   ASSERT_EQ(persisted_segments().size(), 1u);
   ASSERT_NO_FATAL_FAILURE(expect_value(TestHelper::MakePK(15), 15, "int32"));
+
+  // A plain merge preserves the ten old holes. A deletion after the
+  // checkpoint must remain visible and must not enter the baseline.
+  ASSERT_TRUE(TestHelper::CollectionInsertDoc(collection_, 16, 17).ok());
+  ASSERT_NO_FATAL_FAILURE(DuringCompaction(collection_, [&] {
+    expect_write(collection_->delete_({TestHelper::MakePK(15)}), 1);
+  }));
+  ASSERT_NO_FATAL_FAILURE(reopen());
+  const auto merged = persisted_segments();
+  ASSERT_EQ(merged.size(), 1u);
+  EXPECT_EQ(merged.front()->doc_count(), 7u);
+  EXPECT_EQ(merged.front()->compacted_deletes(), 10u);
+  EXPECT_EQ(collection_->stats().value().doc_count, 6u);
 }
 
 TEST_F(CollectionTest, OptimizeRetriesFailedRetirement) {
@@ -9914,6 +9927,8 @@ TEST_F(CollectionTest, FtsMergeSkipsAuxiliaryRowsAfterSegmentRetirement) {
       const auto merged = persisted_segments();
       ASSERT_EQ(merged.size(), 1u);
       EXPECT_EQ(merged.front()->doc_count(), 1000u - head_deletes);
+      // The retired middle segment leaves 300 holes even without a purge.
+      EXPECT_EQ(merged.front()->compacted_deletes(), keys.size());
       ASSERT_NO_FATAL_FAILURE(check_tail());
       ASSERT_NO_FATAL_FAILURE(reopen());
       ASSERT_NO_FATAL_FAILURE(check_tail());

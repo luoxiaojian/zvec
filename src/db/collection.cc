@@ -1176,9 +1176,9 @@ Status CollectionImpl::optimize_locked(const OptimizeOptions &options,
     moved_artifacts.arm(pending_moved_dir);
     auto &meta = *compact_task.output_segment_meta_;
     meta.set_id(new_segment_id);
-    if (compact_task.filter_) {
-      // Only a purging merge excludes every tombstone in the snapshot.
-      // Count inside the final bounds, including holes from earlier merges.
+    if (compact_snapshot && compact_task.output_is_clean_) {
+      // Count holes within the final bounds, including retired segments
+      // between inputs and rows removed by earlier purges.
       meta.set_compacted_deletes(
           compact_snapshot->range_count(meta.min_doc_id(), meta.max_doc_id()));
     }
@@ -1331,6 +1331,7 @@ Result<std::vector<SegmentTask::Ptr>> CollectionImpl::prepare_compact_tasks(
       live_docs < physical_docs * (1 - COMPACT_DELETE_RATIO_THRESHOLD);
 
   std::vector<Segment::Ptr> group;
+  bool output_is_clean = true;
   auto prepare_group = [&](bool last) -> Status {
     // Merges and purges rebuild ordinary inverted indexes from forward
     // data. ReduceFts reads BitPacked postings from the source segments.
@@ -1349,10 +1350,15 @@ Result<std::vector<SegmentTask::Ptr>> CollectionImpl::prepare_compact_tasks(
       }
     }
 
-    tasks.push_back(SegmentTask::CreateCompactTask(
-        CompactTask{path_, schema, group, allocate_segment_id_for_tmp_segment(),
-                    purge_deleted_docs ? filter : nullptr,
-                    !options_.enable_mmap_, concurrency}));
+    CompactTask task{path_,
+                     schema,
+                     group,
+                     allocate_segment_id_for_tmp_segment(),
+                     purge_deleted_docs ? filter : nullptr,
+                     !options_.enable_mmap_,
+                     concurrency};
+    task.output_is_clean_ = output_is_clean;
+    tasks.push_back(SegmentTask::CreateCompactTask(task));
     return Status::OK();
   };
 
@@ -1371,9 +1377,12 @@ Result<std::vector<SegmentTask::Ptr>> CollectionImpl::prepare_compact_tasks(
       CHECK_RETURN_STATUS_EXPECTED(s);
       group.clear();
       group_docs = 0;
+      output_is_clean = true;
     }
     group.push_back(segment);
     group_docs += docs;
+    // A purge emits only live rows. A plain merge copies all physical rows.
+    if (docs != live_counts[i]) output_is_clean = false;
   }
 
   auto s = prepare_group(/*last=*/true);
