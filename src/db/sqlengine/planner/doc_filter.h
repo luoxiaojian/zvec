@@ -47,7 +47,6 @@ class DocFilter : public IndexFilter {
             ForwardFilterMode forward_mode)
       : segment_(std::move(segment)),
         query_info_(std::move(query_info)),
-        delete_filter_(segment_->get_filter()),
         invert_cond_(query_info_->invert_cond()),
         forward_mode_(forward_filter ? forward_mode : ForwardFilterMode::kNone),
         forward_filter_expr_(std::move(forward_filter)) {}
@@ -73,6 +72,23 @@ class DocFilter : public IndexFilter {
 
   bool empty() const;
 
+  // Inspect after extracting brute-force keys: they can satisfy predicates.
+  bool has_predicate() const;
+  const Segment::DeletionFilter::Ptr &deletion_filter() const {
+    return deletion_filter_;
+  }
+
+  // Borrowed callback for synchronous searches without live row checks.
+  class PredicateOnly final : public IndexFilter {
+   public:
+    explicit PredicateOnly(const DocFilter &filter) : filter_(filter) {}
+
+    bool is_filtered(uint64_t id) const override;
+
+   private:
+    const DocFilter &filter_;
+  };
+
   // Returns the first storage/evaluation error recorded inside is_filtered()
   // callbacks during search, or Status::OK() if none occurred.
   Status callback_error() const {
@@ -91,7 +107,6 @@ class DocFilter : public IndexFilter {
   friend class zvec::test::ForwardFilterReadTest;
 
   void reset_state();
-  bool has_live_deletions();
   void attach_invert_lookup();
   std::optional<std::vector<uint32_t>> try_extract_bf_ids(uint64_t doc_count,
                                                           float ratio);
@@ -102,8 +117,10 @@ class DocFilter : public IndexFilter {
   Status prepare_precomputed_forward(bool with_deletion,
                                      size_t validated_doc_count);
   Status evaluate_precomputed_via_arrow();
-  void refresh_live_deletion();
+  Status prepare_predicates(float bf_ratio);
   void record_callback_error(const Status &status) const;
+  template <bool CheckDeletion>
+  bool is_filtered_impl(uint64_t id) const;
   bool is_deleted(uint64_t id) const;
   bool is_excluded_by_invert(uint64_t id) const;
   bool handle_out_of_bitmap_row(uint64_t id) const;
@@ -112,7 +129,7 @@ class DocFilter : public IndexFilter {
  private:
   Segment::Ptr segment_;
   QueryInfo::Ptr query_info_;
-  IndexFilter::Ptr delete_filter_;
+  Segment::DeletionFilter::Ptr deletion_filter_;
   QueryNode::Ptr invert_cond_;
   ForwardFilterMode forward_mode_{ForwardFilterMode::kNone};
   bool per_candidate_active_{false};
@@ -140,9 +157,6 @@ class DocFilter : public IndexFilter {
   uint64_t forward_rows_{0};
   ForwardReadView::Ptr forward_view_;
   std::unique_ptr<row_interpreter::CompiledPredicate> interpreted_predicate_;
-  // Sealed IPC replacement for delete_filter_: same results without a
-  // per-candidate segment lock. Null keeps delete_filter_.
-  IndexFilter::Ptr sealed_deletion_;
 
   mutable std::atomic<bool> has_callback_error_{false};
   mutable std::mutex callback_error_mtx_;

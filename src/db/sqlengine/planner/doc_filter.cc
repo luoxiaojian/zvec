@@ -113,7 +113,7 @@ void DocFilter::reset_state() {
   interpreted_predicate_.reset();
   forward_view_.reset();
   forward_rows_ = 0;
-  sealed_deletion_.reset();
+  deletion_filter_.reset();
   has_static_mask_ = false;
   invert_bounded_by_static_mask_ = false;
   static_mask_.clear_all();
@@ -174,31 +174,8 @@ void DocFilter::record_callback_error(const Status &status) const {
   }
 }
 
-bool DocFilter::has_live_deletions() {
-  if (!delete_filter_) {
-    delete_filter_ = segment_->get_filter();
-  }
-  return delete_filter_ != nullptr;
-}
-
-void DocFilter::refresh_live_deletion() {
-  if (!has_live_deletions()) {
-    return;
-  }
-  if (!sealed_deletion_) {
-    auto prep = segment_->prepare_forward_read({}, true);
-    if (prep.ok()) {
-      sealed_deletion_ = std::move(prep->deletion_filter);
-    }
-  }
-}
-
 bool DocFilter::is_deleted(uint64_t id) const {
-  if (!delete_filter_) {
-    return false;
-  }
-  const auto &active_del = sealed_deletion_ ? sealed_deletion_ : delete_filter_;
-  return active_del->is_filtered(id);
+  return deletion_filter_ && deletion_filter_->is_filtered(id);
 }
 
 bool DocFilter::is_excluded_by_invert(uint64_t id) const {
@@ -235,7 +212,7 @@ Status DocFilter::prepare_per_candidate_forward(bool with_deletion) {
   auto state = prepared.MoveValueUnsafe();
   forward_rows_ = state.num_rows;
   forward_view_ = std::move(state.view);
-  sealed_deletion_ = std::move(state.deletion_filter);
+  deletion_filter_ = std::move(state.deletion_filter);
   if (forward_view_) {
     LOG_DEBUG("Forward filter view: segment[%d] rows[%zu] columns[%zu]",
               segment_->id(), static_cast<size_t>(forward_rows_),
@@ -358,7 +335,7 @@ Status DocFilter::filter_bf_candidates(const std::vector<uint32_t> &ids,
   }
 
   // Release temporary per-candidate forward state once BF candidates have been
-  // filtered; keep sealed_deletion_ for live deletion checks during search.
+  // filtered; keep deletion_filter_ for live deletion checks during search.
   per_candidate_active_ = false;
   interpreted_predicate_.reset();
   forward_view_.reset();
@@ -515,7 +492,7 @@ Status DocFilter::prepare_precomputed_forward(bool with_deletion,
             }
           }
           invert_bounded_by_static_mask_ = invert_result_->max_id().has_value();
-          sealed_deletion_ = std::move(state.deletion_filter);
+          deletion_filter_ = std::move(state.deletion_filter);
           static_mask_.reset(static_cast<size_t>(total_rows), false);
           bool any_match = false;
           match_ids_with_compiled_predicate(
@@ -550,7 +527,7 @@ Status DocFilter::prepare_precomputed_forward(bool with_deletion,
       }
       // Keep sealed deletion captured if available before falling back.
       if (with_deletion) {
-        sealed_deletion_ = std::move(state.deletion_filter);
+        deletion_filter_ = std::move(state.deletion_filter);
       }
     }
   }
@@ -561,6 +538,18 @@ Status DocFilter::prepare_precomputed_forward(bool with_deletion,
 Status DocFilter::compute_filter(float bf_ratio) {
   reset_state();
 
+  auto status = prepare_predicates(bf_ratio);
+  if (!status.ok()) return status;
+
+  // Reuse the filter captured with the forward view. Otherwise resolve it
+  // after preparation to observe the first deletion during predicate setup.
+  if (!all_filtered_ && !deletion_filter_) {
+    deletion_filter_ = segment_->prepare_deletion_filter();
+  }
+  return Status::OK();
+}
+
+Status DocFilter::prepare_predicates(float bf_ratio) {
   size_t validated_doc_count = 0;
   if (invert_cond_) {
     InvertSearch search(segment_.get());
@@ -601,15 +590,13 @@ Status DocFilter::compute_filter(float bf_ratio) {
       if (forward_mode_ == ForwardFilterMode::kPrecomputed &&
           forward_filter_expr_) {
         std::vector<uint64_t> surviving;
-        auto s = filter_bf_candidates(*bf_ids, has_live_deletions(),
-                                      validated_doc_count, &surviving);
+        auto s = filter_bf_candidates(
+            *bf_ids, segment_->get_deletion_filter() != nullptr,
+            validated_doc_count, &surviving);
         if (!s.ok()) {
           return s;
         }
         precomputed_bf_keys_ = std::move(surviving);
-        if (!all_filtered_) {
-          refresh_live_deletion();
-        }
         return Status::OK();
       }
       precomputed_bf_keys_.emplace(bf_ids->begin(), bf_ids->end());
@@ -618,9 +605,8 @@ Status DocFilter::compute_filter(float bf_ratio) {
     }
   }
 
-  // Phase 1: check deletion state once before preparing forward reads so
-  // prepare_forward_read() captures SealedDeletionFilter when deletions exist.
-  const bool with_deletion = has_live_deletions();
+  const bool with_deletion =
+      forward_filter_expr_ && segment_->get_deletion_filter();
   Status status = Status::OK();
   if (forward_mode_ == ForwardFilterMode::kPrecomputed &&
       forward_filter_expr_) {
@@ -632,28 +618,29 @@ Status DocFilter::compute_filter(float bf_ratio) {
              forward_filter_expr_) {
     status = prepare_per_candidate_forward(with_deletion);
   }
-  if (!status.ok()) {
-    return status;
-  }
+  return status;
+}
 
-  // Phase 2: refresh live deletion state once after filter preparation so any
-  // concurrent first delete arriving before recall is observed.
-  if (!all_filtered_) {
-    refresh_live_deletion();
-  }
-  return Status::OK();
+bool DocFilter::has_predicate() const {
+  return all_filtered_ || invert_filter_ || invert_roaring_ ||
+         has_static_mask_ ||
+         (forward_filter_expr_ && !forward_satisfied_in_bf_);
 }
 
 bool DocFilter::empty() const {
-  if (all_filtered_) return false;
-  if (delete_filter_ || invert_filter_ || invert_roaring_ || has_static_mask_) {
-    return false;
-  }
-  if (forward_filter_expr_ && !forward_satisfied_in_bf_) return false;
-  return true;
+  return !deletion_filter_ && !has_predicate();
+}
+
+bool DocFilter::PredicateOnly::is_filtered(uint64_t id) const {
+  return filter_.is_filtered_impl<false>(id);
 }
 
 bool DocFilter::is_filtered(uint64_t id) const {
+  return is_filtered_impl<true>(id);
+}
+
+template <bool CheckDeletion>
+bool DocFilter::is_filtered_impl(uint64_t id) const {
   if (has_callback_error_.load(std::memory_order_acquire)) return true;
 
   if (has_static_mask_ && id >= static_mask_.size()) {
@@ -678,8 +665,8 @@ bool DocFilter::is_filtered(uint64_t id) const {
   }
 
   // 2. Live deletion check (never frozen into static_mask_).
-  if (is_deleted(id)) {
-    return true;
+  if constexpr (CheckDeletion) {
+    if (is_deleted(id)) return true;
   }
 
   // 3. Per-candidate forward predicate (single-stage mode).
